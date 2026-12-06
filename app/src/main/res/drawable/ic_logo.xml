@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  App icon as the launcher shows it: the visible 72 dp of the adaptive icon, with the same
+  background gradient and the album art scaled to 80% around the center (see ic_launcher.xml).
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="72dp"
+    android:height="72dp"
+    android:viewportWidth="72"
+    android:viewportHeight="72">
+    <path android:pathData="M27.8,0H44.2A27.8,27.8 0,0 1,72 27.8V44.2A27.8,27.8 0,0 1,44.2 72H27.8A27.8,27.8 0,0 1,0 44.2V27.8A27.8,27.8 0,0 1,27.8 0Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="-18" android:startY="-18"
+                android:endX="90" android:endY="90"
+                android:startColor="#FF0A0A0C"
+                android:endColor="#FF4A4A50" />
+        </aapt:attr>
+    </path>
+    <group android:pivotX="36" android:pivotY="36" android:scaleX="0.8" android:scaleY="0.8">
+        <path
+            android:fillColor="#40FFFFFF"
+            android:pathData="M24,14H48A6,6 0,0 1,54 20V24H18V20A6,6 0,0 1,24 14Z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M22,22H50A6,6 0,0 1,56 28V50A6,6 0,0 1,50 56H22A6,6 0,0 1,16 50V28A6,6 0,0 1,22 22Z" />
+        <path
+            android:fillColor="#FF1A1A1E"
+            android:pathData="M36,28A11,11 0,1 0,47 39A11,11 0,0 0,36 28ZM36,42A3,3 0,1 1,39 39A3,3 0,0 1,36 42Z" />
+        <path
+            android:fillColor="#FFFFD54F"
+            android:pathData="M48,26m-3,0a3,3 0,1 1,6 0a3,3 0,1 1,-6 0" />
+    </group>
+</vector>
