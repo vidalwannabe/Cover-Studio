@@ -50,6 +50,25 @@ data class StaticCoverCandidate(
             ?: urlsByQuality.values.first()
 }
 
+internal data class ItunesAlbumRef(
+    val collectionId: Long,
+    val artistId: Long?,
+    val artist: String,
+    val title: String,
+    val viewUrl: String?,
+    val isCleaned: Boolean,
+    val matchScore: Int,
+)
+
+internal data class ItunesArtistCollection(
+    val collectionId: Long,
+    val artistId: Long?,
+    val artist: String,
+    val title: String,
+    val viewUrl: String?,
+    val isCleaned: Boolean,
+)
+
 /**
  * Searches static album covers across iTunes, Deezer, and Cover Art Archive (MusicBrainz).
  */
@@ -59,6 +78,11 @@ object StaticCoverApi {
     private val searchPool = Executors.newFixedThreadPool(6, ThreadFactory { r ->
         Thread(r, "static-cover").apply { isDaemon = true }
     })
+    private const val ARTIST_ALBUMS_CACHE_MAX = 64
+    private val artistAlbumsCache = object : LinkedHashMap<Long, List<ItunesArtistCollection>>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, List<ItunesArtistCollection>>): Boolean =
+            size > ARTIST_ALBUMS_CACHE_MAX
+    }
 
     data class StaticSearchResult(val candidates: List<StaticCoverCandidate>, val hadError: Boolean)
 
@@ -186,6 +210,146 @@ object StaticCoverApi {
 
     private fun replaceItunesSize(url: String, size: Int): String =
         url.replace(Regex("""\d+x\d+bb\.(jpg|png|webp)$""", RegexOption.IGNORE_CASE), "${size}x${size}bb.$1")
+
+    private fun normalizeAppleMusicUrl(rawUrl: String?): String? =
+        rawUrl?.substringBefore('?')?.takeIf { it.contains("music.apple.com/") }
+
+    internal fun searchItunesAlbumRefs(
+        artist: String,
+        album: String,
+        isCancelled: () -> Boolean = { false },
+    ): List<ItunesAlbumRef> {
+        val main = AlbumQueryUtil.mainArtist(artist)
+        val cleanAlb = AlbumQueryUtil.cleanAlbum(album)
+        val term = if (main.isNotEmpty()) "$main $cleanAlb" else cleanAlb
+        if (term.isBlank()) return emptyList()
+        val url = "https://itunes.apple.com/search?term=${URLEncoder.encode(term, "UTF-8")}&media=music&entity=album&limit=10"
+        val body = Net.getText(url, label = "iTunes", pace = itunesPacer, isCancelled = isCancelled) ?: return emptyList()
+        return parseItunesAlbumRefs(body, artist, album)
+    }
+
+    internal fun parseItunesAlbumRefs(body: String, artist: String, album: String): List<ItunesAlbumRef> {
+        val arr = runCatching { JSONObject(body).optJSONArray("results") }.getOrNull() ?: return emptyList()
+        val out = ArrayList<ItunesAlbumRef>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val wrapper = o.optNonBlank("wrapperType")
+            if (wrapper != null && wrapper != "collection") continue
+            val collectionId = o.optLong("collectionId", -1L)
+            if (collectionId <= 0L) continue
+            val candAlbum = o.optNonBlank("collectionName") ?: continue
+            val candArtist = o.optNonBlank("artistName") ?: continue
+            if (!AlbumQueryUtil.sameArtist(candArtist, artist)) continue
+            val score = AlbumQueryUtil.albumMatchScore(candAlbum, album)
+            if (score < 2) continue
+            out += ItunesAlbumRef(
+                collectionId = collectionId,
+                artistId = o.optLong("artistId", -1L).takeIf { it > 0L },
+                artist = candArtist,
+                title = candAlbum,
+                viewUrl = normalizeAppleMusicUrl(o.optNonBlank("collectionViewUrl")),
+                isCleaned = o.optNonBlank("collectionExplicitness").equals("cleaned", ignoreCase = true),
+                matchScore = score,
+            )
+        }
+        return out.sortedWith(
+            compareByDescending<ItunesAlbumRef> { it.matchScore }
+                .thenBy { it.isCleaned }
+                .thenByDescending { it.collectionId },
+        )
+    }
+
+    internal fun lookupArtistAlbums(
+        artistId: Long,
+        isCancelled: () -> Boolean = { false },
+    ): List<ItunesArtistCollection> {
+        synchronized(artistAlbumsCache) {
+            artistAlbumsCache[artistId]?.let { return it }
+        }
+        val url = "https://itunes.apple.com/lookup?id=$artistId&entity=album&limit=200"
+        val body = Net.getText(url, label = "iTunes", pace = itunesPacer, isCancelled = isCancelled)
+            ?: return emptyList()
+        val parsed = parseArtistCollections(body)
+        synchronized(artistAlbumsCache) {
+            artistAlbumsCache[artistId] = parsed
+        }
+        return parsed
+    }
+
+    internal fun parseArtistCollections(body: String): List<ItunesArtistCollection> {
+        val arr = runCatching { JSONObject(body).optJSONArray("results") }.getOrNull() ?: return emptyList()
+        val out = ArrayList<ItunesArtistCollection>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val wrapper = o.optNonBlank("wrapperType")
+            if (wrapper != null && wrapper != "collection") continue
+            val collectionId = o.optLong("collectionId", -1L)
+            if (collectionId <= 0L) continue
+            val candAlbum = o.optNonBlank("collectionName") ?: continue
+            val candArtist = o.optNonBlank("artistName") ?: continue
+            out += ItunesArtistCollection(
+                collectionId = collectionId,
+                artistId = o.optLong("artistId", -1L).takeIf { it > 0L },
+                artist = candArtist,
+                title = candAlbum,
+                viewUrl = normalizeAppleMusicUrl(o.optNonBlank("collectionViewUrl")),
+                isCleaned = o.optNonBlank("collectionExplicitness").equals("cleaned", ignoreCase = true),
+            )
+        }
+        return out
+    }
+
+    /**
+     * Merges iTunes search results and artist-lookup collections for [artist]/[album] and returns
+     * candidate Apple Music URLs ordered to surface explicit and alternate editions (e.g. Expanded,
+     * Deluxe, Anniversary) before base/cleaned releases.
+     */
+    internal fun rankEditionUrls(
+        searchRefs: List<ItunesAlbumRef>,
+        artistCollections: List<ItunesArtistCollection>,
+        artist: String,
+        album: String,
+        maxUrls: Int = 4,
+    ): List<ItunesAlbumRef> {
+        val merged = LinkedHashMap<Long, ItunesAlbumRef>()
+        for (ref in searchRefs) {
+            if (!ref.viewUrl.isNullOrBlank()) merged[ref.collectionId] = ref
+        }
+        for (col in artistCollections) {
+            if (col.viewUrl.isNullOrBlank()) continue
+            if (!AlbumQueryUtil.sameArtist(col.artist, artist)) continue
+            val score = AlbumQueryUtil.albumMatchScore(col.title, album)
+            if (score < 2) continue
+            if (col.collectionId !in merged) {
+                merged[col.collectionId] = ItunesAlbumRef(
+                    collectionId = col.collectionId,
+                    artistId = col.artistId,
+                    artist = col.artist,
+                    title = col.title,
+                    viewUrl = col.viewUrl,
+                    isCleaned = col.isCleaned,
+                    matchScore = score,
+                )
+            }
+        }
+        val sorted = merged.values.sortedWith(
+            compareBy<ItunesAlbumRef> { it.isCleaned }
+                .thenByDescending { ref ->
+                    !AlbumQueryUtil.cleanAlbum(ref.title).equals(ref.title.trim(), ignoreCase = true)
+                }
+                .thenByDescending { it.collectionId },
+        )
+        val seenTitles = HashSet<String>()
+        val out = ArrayList<ItunesAlbumRef>()
+        for (ref in sorted) {
+            val normTitle = AlbumQueryUtil.norm(ref.title)
+            if (seenTitles.add(normTitle)) {
+                out += ref
+                if (out.size >= maxUrls) break
+            }
+        }
+        return out
+    }
 
     fun searchDeezer(artist: String, album: String, isCancelled: () -> Boolean = { false }): StaticCoverCandidate? =
         searchDeezerAll(artist, album, isCancelled).firstOrNull()

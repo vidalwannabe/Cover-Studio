@@ -7,7 +7,7 @@ object AlbumQueryUtil {
     private val MARKS = Regex("\\p{M}")
     private val NON_ALNUM = Regex("[^a-z0-9]+")
     private val ALBUM_EDITION = Regex(
-        """\s*[\(\[]\s*(?:deluxe|expanded|explicit|clean|remaster(?:ed)?|\d{4}\s+remaster|special|bonus|anniversary|super\s+deluxe|edition|version|ultimate)[^\)\]]*[\)\]]\s*$|\s*-\s*(?:ep|single|deluxe|remaster(?:ed)?).*$""",
+        """\s*[\(\[]\s*(?:deluxe|expanded|explicit|clean|remaster(?:ed)?|\d{4}\s+remaster|\d+(?:st|nd|rd|th)\s+anniversary|special|bonus|anniversary|super\s+deluxe|edition|version|ultimate)[^\)\]]*[\)\]]\s*$|\s*-\s*(?:ep|single|deluxe|expanded|remaster(?:ed)?).*$|\s*:\s*(?:deluxe|expanded|special|bonus|super\s+deluxe|anniversary|\d+(?:st|nd|rd|th)\s+anniversary|remaster(?:ed)?|ultimate).*$""",
         RegexOption.IGNORE_CASE,
     )
     private val FEAT_SPLIT = Regex("""\s*(?:,|&|\bfeat\.?|\bft\.?|\bwith\b|\bx\b)\s*""", RegexOption.IGNORE_CASE)
