@@ -148,9 +148,10 @@ object ArtworkM8tecApi {
         // artwork.m8tec.top: retry `/search` with canonical iTunes artist/album once, then probe
         // ranked Apple Music edition URLs via `/api/v1/artwork/url` on genuine 404 misses.
         if (!failed && !isCancelled()) {
-            val searchRefs = runCatching {
-                StaticCoverApi.searchItunesAlbumRefs(artist, album, isCancelled)
-            }.getOrDefault(emptyList())
+            val search = runCatching {
+                StaticCoverApi.searchItunesSearchLookup(artist, album, isCancelled)
+            }.getOrDefault(ItunesSearchLookup(emptyList(), null))
+            val searchRefs = search.refs
             val canonical = searchRefs.firstOrNull()
             if (canonical != null) {
                 val canonArt = canonical.artist.trim()
@@ -163,7 +164,7 @@ object ArtworkM8tecApi {
                 }
             }
             if (!failed && !isCancelled()) {
-                val artistId = searchRefs.firstNotNullOfOrNull { it.artistId }
+                val artistId = searchRefs.firstNotNullOfOrNull { it.artistId } ?: search.fallbackArtistId
                 val artistCollections = if (artistId != null) {
                     runCatching { StaticCoverApi.lookupArtistAlbums(artistId, isCancelled) }
                         .getOrDefault(emptyList())
