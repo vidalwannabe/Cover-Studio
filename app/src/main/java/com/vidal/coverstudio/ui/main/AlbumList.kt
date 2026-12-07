@@ -2,6 +2,7 @@ package com.vidal.coverstudio.ui.main
 
 import android.graphics.Bitmap
 import android.view.HapticFeedbackConstants
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -14,10 +15,15 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.Interaction
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -47,15 +53,16 @@ import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.ListItemDefaults
-import androidx.compose.material3.ListItemShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -95,29 +102,34 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vidal.coverstudio.R
+import com.vidal.coverstudio.cover.AvailabilityChecker
 import com.vidal.coverstudio.cover.CoverLoader
 import com.vidal.coverstudio.model.AlbumItem
 import com.vidal.coverstudio.model.AlbumLibrary
 import com.vidal.coverstudio.model.Sort
 import com.vidal.coverstudio.model.Track
+import com.vidal.coverstudio.ui.theme.AppMotion
 import com.vidal.coverstudio.ui.theme.LocalAppFonts
 import com.vidal.coverstudio.ui.theme.LocalAppSurfaces
 import com.vidal.coverstudio.ui.theme.LocalAppTones
+import com.vidal.coverstudio.ui.theme.animatedGroupShapes
 import com.vidal.coverstudio.ui.theme.groupItemColors
+import com.vidal.coverstudio.ui.theme.plural
+import com.vidal.coverstudio.ui.theme.rememberLastWhile
+import java.text.NumberFormat
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.roundToInt
-import kotlin.math.sqrt
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job as CoroutineJob
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 
 private const val CURTAIN_MAX_CHILDREN = 24
 
-private val PLACE_SPEC = spring<IntOffset>(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)
-private val GROUP_GAP_SPEC = spring<Dp>(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)
-private val CORNER_SPEC = spring<Dp>(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)
-private val CHEVRON_SPEC = spring<Float>(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)
 private val CURTAIN_OPEN_SPEC = spring<Float>(Spring.DampingRatioNoBouncy, stiffness = 1000f, visibilityThreshold = 0.002f)
 private val CURTAIN_CLOSE_SPEC = spring<Float>(Spring.DampingRatioNoBouncy, stiffness = 1250f, visibilityThreshold = 0.002f)
 
@@ -190,6 +202,10 @@ internal fun AlbumList(
     hasFolders: Boolean,
     missingPermission: Boolean,
     scanning: Boolean,
+    awaitingAvailabilityCheck: Boolean,
+    revealing: Boolean,
+    totalAlbumCount: Int,
+    nf: NumberFormat,
     allTracks: List<Track>,
     tree: List<AlbumLibrary.GroupNode>,
     library: AlbumLibrary,
@@ -197,7 +213,6 @@ internal fun AlbumList(
     selectedAlbumKeys: Set<String>,
     canSelect: Boolean,
     groupByArtist: Boolean,
-    autoScroll: Boolean,
     effectiveSort: Sort,
     renderTick: Long,
     listResetTick: Long,
@@ -208,24 +223,22 @@ internal fun AlbumList(
     onToggleArtistSelection: (AlbumLibrary.GroupNode) -> Unit,
     onPickFolders: () -> Unit,
     onRequestPermission: () -> Unit,
+    onStartAvailabilityCheck: () -> Unit,
+    onSkipAvailabilityCheck: () -> Unit,
     onBindScrollUp: ((() -> Unit) -> Unit) = {},
-    /** Optional card above the first row (first-run availability check). Shifts list indices by one. */
-    intro: (@Composable () -> Unit)? = null,
 ) {
     val density = LocalDensity.current
-    val lead = if (intro != null) 1 else 0
     val motion = MaterialTheme.motionScheme
     val topDp = with(density) { topPaddingPx.toDp() }
     val bottomDp = with(density) { bottomPaddingPx.toDp() }
     val coverVersion by CoverLoader.version.collectAsState()
+    val checkingSet by AnimatedAvailability.checking.collectAsState()
+    val availVersion by AnimatedAvailability.version.collectAsState()
     val selecting = selectedAlbumKeys.isNotEmpty()
     val artistNodes = remember(tree) { tree.associateBy { it.row.key } }
 
     var curtain by remember { mutableStateOf<ActiveCurtain?>(null) }
     var curtainSeq by remember { mutableLongStateOf(0L) }
-    var autoScrolling by remember { mutableStateOf(false) }
-    var scrollToGroupKey by remember { mutableStateOf<String?>(null) }
-    var scrollToGroupToken by remember { mutableLongStateOf(0L) }
     var gapAnchorKey by remember { mutableStateOf<String?>(null) }
     var gapAnchorOpening by remember { mutableStateOf(false) }
     var gapAnchorToken by remember { mutableLongStateOf(0L) }
@@ -238,7 +251,7 @@ internal fun AlbumList(
         gapAnchorPx = 0f
     }
     LaunchedEffect(listState.isScrollInProgress) {
-        if (listState.isScrollInProgress && !autoScrolling && curtain != null) curtain = null
+        if (listState.isScrollInProgress && curtain != null) curtain = null
     }
 
     val flatItems = remember(tree, curtain) {
@@ -288,16 +301,6 @@ internal fun AlbumList(
                 ActiveCurtain(key, opening, closingChildren, nextToken, sessionId)
             } else null
             if (opening) {
-                val flatIdx = flatItems.indexOfFirst { it.stableKey == "g:$key" }
-                val alreadyAtTop = if (flatIdx >= 0) {
-                    val vis = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == flatIdx + lead }
-                    val curGapPx = (flatItems[flatIdx] as? FlatItem.Group)?.topGap?.let { with(density) { it.toPx() } } ?: 0f
-                    val full10Px = with(density) { 10.dp.toPx() }
-                    val cardTopPx = vis?.let { it.offset + curGapPx }
-                    cardTopPx != null && cardTopPx >= -4f && cardTopPx <= full10Px + 4f
-                } else false
-                scrollToGroupKey = if (autoScroll && !alreadyAtTop) key else null
-                scrollToGroupToken++
                 if (hasClosedPrevSibling(tree, key)) {
                     gapAnchorKey = key
                     gapAnchorOpening = true
@@ -307,8 +310,6 @@ internal fun AlbumList(
                     gapAnchorKey = null
                 }
             } else {
-                scrollToGroupKey = null
-                scrollToGroupToken++
                 if (hasClosedPrevSibling(tree, key)) {
                     gapAnchorKey = key
                     gapAnchorOpening = false
@@ -346,90 +347,71 @@ internal fun AlbumList(
         }
     }
 
-    LaunchedEffect(scrollToGroupToken) {
-        if (scrollToGroupToken == 0L) return@LaunchedEffect
-        val key = scrollToGroupKey ?: return@LaunchedEffect
-        var lastNanos = withFrameNanos { it }
-        val flatIdx = flatItems.indexOfFirst { it.stableKey == "g:$key" }
-        if (flatIdx < 0) return@LaunchedEffect
-        val targetIndex = flatIdx + lead
-        val base3Px = with(density) { 3.dp.toPx() }
-        val full10Px = with(density) { 10.dp.roundToPx() }
-        fun currentTopGapPx(): Int = when {
-            flatIdx == 0 -> 0
-            gapAnchorKey == key -> (base3Px + gapAnchorPx).roundToInt()
-            else -> full10Px
-        }
-        autoScrolling = true
-        try {
-            val initialVisible = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == targetIndex }
-            if (initialVisible != null) {
-                val omega = sqrt(Spring.StiffnessMediumLow)
-                val startNanos = lastNanos
-                var vel = 0f
-                var stalledFrames = 0
-                while (true) {
-                    val nowNanos = withFrameNanos { it }
-                    if (listState.isScrollInProgress) throw kotlinx.coroutines.CancellationException()
-                    val visible = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == targetIndex } ?: break
-                    val remaining = (visible.offset + currentTopGapPx()).toFloat()
-                    val curtainOpening = curtain?.let { it.key == key && it.opening } == true
-                    val gapAnimating = gapAnchorKey == key
-                    if (abs(remaining) <= 1f && !gapAnimating) break
-                    if (nowNanos - startNanos > 1_500_000_000L) break
-
-                    val dt = ((nowNanos - lastNanos) / 1_000_000_000f).coerceIn(1f / 240f, 1f / 20f)
-                    lastNanos = nowNanos
-
-                    val yPrime0 = -vel
-                    val c2 = yPrime0 + omega * remaining
-                    val decay = exp(-omega * dt)
-                    val nextRemaining = decay * (remaining + c2 * dt)
-                    val nextYPrime = decay * (yPrime0 - omega * c2 * dt)
-                    val step = remaining - nextRemaining
-
-                    val consumed = if (abs(step) > 0.01f) listState.dispatchRawDelta(step) else 0f
-                    val blocked = (remaining > 0f && !listState.canScrollForward) ||
-                        (remaining < 0f && !listState.canScrollBackward)
-                    val hitLimit = blocked || (abs(step) >= 0.5f && abs(consumed) < 0.1f)
-                    if (hitLimit && abs(remaining) > 1f) {
-                        vel = 0f
-                        if (!curtainOpening && !gapAnimating) {
-                            stalledFrames++
-                            if (stalledFrames >= 3) break
-                        } else {
-                            stalledFrames = 0
-                        }
-                    } else {
-                        stalledFrames = 0
-                        val nextVel = if (abs(step - consumed) <= 0.5f) -nextYPrime else consumed / dt
-                        val postRem = remaining - consumed
-                        vel = when {
-                            postRem > 0f -> nextVel.coerceIn(0f, omega * postRem)
-                            postRem < 0f -> nextVel.coerceIn(omega * postRem, 0f)
-                            else -> 0f
-                        }
-                    }
-                }
-            } else {
-                listState.animateScrollToItem(targetIndex, full10Px)
-            }
-        } finally {
-            autoScrolling = false
-        }
-    }
-
     val scope = rememberCoroutineScope()
     var scrollUpJob by remember { mutableStateOf<CoroutineJob?>(null) }
 
     fun stepScrollUp() {
         curtain = null
-        scrollToGroupKey = null
-        scrollToGroupToken++
+        fun gapOf(idx: Int): Int = (flatItems.getOrNull(idx) as? FlatItem.Group)?.topGap?.let { with(density) { it.roundToPx() } } ?: 0
+        fun findParentGroupIdx(fromIdx: Int): Int? {
+            for (i in fromIdx downTo 0) {
+                val it = flatItems[i]
+                if (it is FlatItem.Group && it.row.depth == 0) return i
+            }
+            return null
+        }
+        val topItem = listState.layoutInfo.visibleItemsInfo.firstOrNull {
+            it.index in flatItems.indices && it.offset + it.size > 4
+        }
+        var targetFlatIdx: Int? = if (topItem == null || flatItems.isEmpty()) {
+            null
+        } else {
+            val topFlatIdx = topItem.index
+            when (val topFlat = flatItems[topFlatIdx]) {
+                is FlatItem.Group -> if (topFlat.row.depth > 0) findParentGroupIdx(topFlatIdx - 1) else null
+                is FlatItem.Curtain -> flatItems.indexOfFirst { it.stableKey == "g:${topFlat.groupKey}" }.takeIf { it >= 0 }
+            }
+        }
+        targetFlatIdx?.let { resolved ->
+            val vis = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == resolved }
+            val tGap = gapOf(resolved)
+            if (vis != null && vis.offset + tGap >= -6) targetFlatIdx = null
+        }
+        val targetIndex = targetFlatIdx ?: 0
+        val targetOffsetPx = targetFlatIdx?.let { gapOf(it) } ?: 0
         scrollUpJob?.cancel()
         scrollUpJob = scope.launch {
-            if (listState.firstVisibleItemIndex > 20) listState.scrollToItem(14)
-            listState.animateScrollToItem(0)
+            if (listState.firstVisibleItemIndex - targetIndex > 20) {
+                listState.scrollToItem(targetIndex + 14)
+            }
+            listState.scroll {
+                var lastNanos = 0L
+                while (true) {
+                    val info = listState.layoutInfo
+                    val visible = info.visibleItemsInfo
+                    val targetVis = visible.firstOrNull { it.index == targetIndex }
+                    val remaining = if (targetVis != null) {
+                        targetVis.offset.toFloat() + targetOffsetPx
+                    } else {
+                        val avg = if (visible.isNotEmpty()) visible.sumOf { it.size }.toFloat() / visible.size else 180f
+                        val distItems = (listState.firstVisibleItemIndex - targetIndex).coerceAtLeast(0)
+                        -(distItems * avg + listState.firstVisibleItemScrollOffset)
+                    }
+                    if (targetVis != null && remaining >= -1f) {
+                        if (remaining < 0f) scrollBy(remaining)
+                        break
+                    }
+                    val step = withFrameNanos { now ->
+                        val dt = if (lastNanos == 0L) 1f / 60f else ((now - lastNanos) / 1_000_000_000f).coerceIn(1f / 240f, 0.05f)
+                        lastNanos = now
+                        val decay = (1f - exp(-10.5 * dt)).toFloat()
+                        val raw = remaining * decay
+                        if (targetVis != null) raw.coerceAtMost(-1.5f).coerceAtLeast(remaining) else raw.coerceAtMost(-4f)
+                    }
+                    val consumed = scrollBy(step)
+                    if (abs(consumed) < 0.1f) break
+                }
+            }
         }
     }
     SideEffect { onBindScrollUp(::stepScrollUp) }
@@ -442,20 +424,9 @@ internal fun AlbumList(
                 start = 16.dp,
                 top = topDp,
                 end = 16.dp,
-                bottom = maxOf(bottomDp + 16.dp, 100.dp),
+                bottom = maxOf(bottomDp + 4.dp, 100.dp),
             ),
         ) {
-            if (intro != null) {
-                item(key = "intro") {
-                    Box(
-                        Modifier.animateItem(
-                            fadeInSpec = motion.defaultEffectsSpec(),
-                            placementSpec = PLACE_SPEC,
-                            fadeOutSpec = tween(140),
-                        ),
-                    ) { intro() }
-                }
-            }
             itemsIndexed(flatItems, key = { _, it -> it.stableKey }, contentType = { _, it -> it.contentType }) { _, item ->
                 val overrideTopGapPx = if (item is FlatItem.Group && item.row.key == gapAnchorKey) {
                     with(density) { 3.dp.toPx() } + gapAnchorPx
@@ -463,6 +434,17 @@ internal fun AlbumList(
                 when (item) {
                     is FlatItem.Group -> {
                         val artistNode = if (item.row.artist) artistNodes[item.row.key] else null
+                        val firstTrack = item.row.tracks.first()
+                        val animStatus = if (item.row.artist) null else remember(firstTrack.artistName, firstTrack.albumName, availVersion) {
+                            AnimatedAvailability.statusOf(firstTrack.artistName, firstTrack.albumName)
+                        }
+                        val rowModifier = if (revealing) {
+                            Modifier.animateItem(
+                                fadeInSpec = tween(200),
+                                placementSpec = AppMotion.SpatialIntOffset,
+                                fadeOutSpec = tween(120),
+                            )
+                        } else Modifier
                         RowOrAlbum(
                             row = item.row,
                             artistNode = artistNode,
@@ -479,6 +461,9 @@ internal fun AlbumList(
                             renderTick = renderTick,
                             coverVersion = coverVersion,
                             covers = covers,
+                            isChecking = !item.row.artist && item.row.key in checkingSet,
+                            animStatus = animStatus,
+                            modifier = rowModifier,
                             onToggleOpen = { handleToggleOpen(item.row.key) },
                             onSelectAlbum = { onSelectAlbum(AlbumLibrary.toAlbumItem(item.row)) },
                             onToggleAlbumSelection = { onToggleAlbumSelection(item.row.key) },
@@ -491,6 +476,10 @@ internal fun AlbumList(
                             onDone = { tok -> if (curtain?.token == tok) curtain = null },
                         ) { child ->
                             if (child is FlatItem.Group) {
+                                val firstTrack = child.row.tracks.first()
+                                val animStatus = remember(firstTrack.artistName, firstTrack.albumName, availVersion) {
+                                    AnimatedAvailability.statusOf(firstTrack.artistName, firstTrack.albumName)
+                                }
                                 RowOrAlbum(
                                     row = child.row,
                                     artistNode = null,
@@ -507,6 +496,8 @@ internal fun AlbumList(
                                     renderTick = renderTick,
                                     coverVersion = coverVersion,
                                     covers = covers,
+                                    isChecking = child.row.key in checkingSet,
+                                    animStatus = animStatus,
                                     onToggleOpen = { handleToggleOpen(child.row.key) },
                                     onSelectAlbum = { onSelectAlbum(AlbumLibrary.toAlbumItem(child.row)) },
                                     onToggleAlbumSelection = { onToggleAlbumSelection(child.row.key) },
@@ -518,18 +509,24 @@ internal fun AlbumList(
                 }
             }
 
-            if (!hasFolders || missingPermission || flatItems.isEmpty()) {
+            if (!hasFolders || missingPermission || awaitingAvailabilityCheck || (flatItems.isEmpty() && !(revealing && !library.narrowed))) {
                 item(key = "empty") {
                     EmptyLibraryFooter(
                         noFolders = !hasFolders,
                         missingPermission = hasFolders && missingPermission,
                         scanning = scanning,
+                        awaitingAvailabilityCheck = awaitingAvailabilityCheck,
+                        revealing = revealing,
+                        totalAlbumCount = totalAlbumCount,
+                        nf = nf,
                         hasAnyTracks = allTracks.isNotEmpty(),
                         onPickFolders = onPickFolders,
                         onRequestPermission = onRequestPermission,
+                        onStartAvailabilityCheck = onStartAvailabilityCheck,
+                        onSkipAvailabilityCheck = onSkipAvailabilityCheck,
                         modifier = Modifier.animateItem(
                             fadeInSpec = motion.defaultEffectsSpec(),
-                            placementSpec = PLACE_SPEC,
+                            placementSpec = AppMotion.SpatialIntOffset,
                             fadeOutSpec = tween(140),
                         ),
                     )
@@ -537,7 +534,8 @@ internal fun AlbumList(
             }
         }
 
-        if (flatItems.isNotEmpty() && (listState.canScrollForward || listState.canScrollBackward)) {
+        val canScroll by remember { derivedStateOf { listState.canScrollForward || listState.canScrollBackward } }
+        if (flatItems.isNotEmpty() && canScroll) {
             FastScrollbar(
                 listState = listState,
                 flatItems = flatItems,
@@ -547,7 +545,7 @@ internal fun AlbumList(
                 bottomPad = maxOf(bottomDp + 8.dp, 20.dp),
                 onJump = { idx ->
                     curtain = null
-                    scope.launch { listState.scrollToItem(if (idx == 0) 0 else idx + lead) }
+                    scope.launch { listState.scrollToItem(idx) }
                 },
                 modifier = Modifier.align(Alignment.TopEnd),
             )
@@ -572,6 +570,9 @@ private fun RowOrAlbum(
     renderTick: Long,
     coverVersion: Long,
     covers: CoverLoader,
+    isChecking: Boolean,
+    animStatus: Boolean?,
+    modifier: Modifier = Modifier,
     onToggleOpen: () -> Unit,
     onSelectAlbum: () -> Unit,
     onToggleAlbumSelection: () -> Unit,
@@ -596,6 +597,7 @@ private fun RowOrAlbum(
             renderTick = renderTick,
             coverVersion = coverVersion,
             covers = covers,
+            modifier = modifier,
             onToggleOpen = onToggleOpen,
             onToggleSelection = onToggleArtistSelection,
         )
@@ -615,6 +617,9 @@ private fun RowOrAlbum(
             renderTick = renderTick,
             coverVersion = coverVersion,
             covers = covers,
+            isChecking = isChecking,
+            animStatus = animStatus,
+            modifier = modifier,
             onClick = { if (selecting) onToggleAlbumSelection() else onSelectAlbum() },
             onLongClick = if (canSelect) onToggleAlbumSelection else null,
         )
@@ -638,6 +643,7 @@ private fun ArtistRow(
     renderTick: Long,
     coverVersion: Long,
     covers: CoverLoader,
+    modifier: Modifier = Modifier,
     onToggleOpen: () -> Unit,
     onToggleSelection: () -> Unit,
 ) {
@@ -668,14 +674,18 @@ private fun ArtistRow(
     val chevronBg = androidx.compose.ui.graphics.lerp(surfaces.screen, surfaces.onSelection.copy(alpha = 0.14f), selT)
     val chevronFg = androidx.compose.ui.graphics.lerp(colors.onSurfaceVariant, surfaces.onSelection, selT)
 
-    val angle by animateFloatAsState(
+    val scope = rememberCoroutineScope()
+    val interactionSource = remember(scope) { DelayedPressInteractionSource(scope, delayMs = 120L) }
+    SideEffect { interactionSource.delayMs = if (selecting) 0L else 120L }
+
+    val angleState = animateFloatAsState(
         targetValue = if (row.open) 90f else 0f,
-        animationSpec = CHEVRON_SPEC,
+        animationSpec = AppMotion.SpatialFloat,
         label = "artist chevron",
     )
-    val animGap by animateDpAsState(topGap, GROUP_GAP_SPEC, label = "artist top gap")
+    val animGap by animateDpAsState(topGap, AppMotion.SpatialDp, label = "artist top gap")
     val gap = if (overrideTopGapPx != null) with(LocalDensity.current) { overrideTopGapPx.toDp() } else animGap
-    Box(Modifier.fillMaxWidth().padding(top = gap.coerceAtLeast(0.dp))) {
+    Box(modifier.fillMaxWidth().padding(top = gap.coerceAtLeast(0.dp))) {
         SegmentedListItem(
             onClick = { if (selecting) onToggleSelection() else onToggleOpen() },
             onLongClick = if (canSelect) {
@@ -684,6 +694,7 @@ private fun ArtistRow(
                     onToggleSelection()
                 }
             } else null,
+            interactionSource = interactionSource,
             shapes = animatedGroupShapes(segIdx, segCount, big = 24.dp, small = 6.dp),
             colors = groupItemColors(cardBg),
             contentPadding = PaddingValues(start = 10.dp, top = 8.dp, end = 12.dp, bottom = 8.dp),
@@ -734,7 +745,7 @@ private fun ArtistRow(
                         Icon(
                             painterResource(R.drawable.ic_chevron_right),
                             contentDescription = "Open or close",
-                            modifier = Modifier.graphicsLayer { rotationZ = angle },
+                            modifier = Modifier.graphicsLayer { rotationZ = angleState.value },
                         )
                     }
                 }
@@ -767,6 +778,9 @@ private fun AlbumRow(
     renderTick: Long,
     coverVersion: Long,
     covers: CoverLoader,
+    isChecking: Boolean,
+    animStatus: Boolean?,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)?,
 ) {
@@ -782,13 +796,6 @@ private fun AlbumRow(
 
     val hasStatic = row.tracks.any { it.hasStaticCover }
     val hasAnim = row.tracks.any { it.hasAnimatedCover }
-    val checkingSet by AnimatedAvailability.checking.collectAsState()
-    val availVersion by AnimatedAvailability.version.collectAsState()
-    val checking = row.key in checkingSet
-    // true = animated artwork exists on artwork.m8tec.top, false = it doesn't, null = not checked
-    val animStatus = remember(first.artistName, first.albumName, availVersion) {
-        AnimatedAvailability.statusOf(first.artistName, first.albumName)
-    }
     val animName = row.tracks.firstNotNullOfOrNull { it.animatedCoverName }
     val staticName = row.tracks.firstNotNullOfOrNull { it.staticCoverName }
     val baseBg = if (row.depth > 0) surfaces.cardChild else surfaces.card
@@ -805,10 +812,9 @@ private fun AlbumRow(
         }
         append(if (trackTotal == 1) "1 track" else "$trackTotal tracks")
     }
-    val coverSize = if (row.depth > 0) 46.dp else 50.dp
-    val animGap by animateDpAsState(topGap, GROUP_GAP_SPEC, label = "album top gap")
+    val animGap by animateDpAsState(topGap, AppMotion.SpatialDp, label = "album top gap")
 
-    Box(Modifier.fillMaxWidth().padding(start = (10 * row.depth).dp, top = animGap.coerceAtLeast(0.dp))) {
+    Box(modifier.fillMaxWidth().padding(start = (10 * row.depth).dp, top = animGap.coerceAtLeast(0.dp))) {
         SegmentedListItem(
             onClick = onClick,
             onLongClick = onLongClick?.let { cb ->
@@ -819,9 +825,9 @@ private fun AlbumRow(
             },
             shapes = animatedGroupShapes(segIdx, segCount, big = 24.dp, small = 6.dp),
             colors = groupItemColors(cardBg),
-            contentPadding = PaddingValues(start = 10.dp, top = 8.dp, end = 14.dp, bottom = 8.dp),
+            contentPadding = PaddingValues(start = 10.dp, top = 8.dp, end = 12.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            leadingContent = { TrackCover(first, groupByArtist, covers, size = coverSize, corner = 11.dp, coverVersion = coverVersion) },
+            leadingContent = { TrackCover(first, groupByArtist, covers, size = 52.dp, corner = 12.dp, coverVersion = coverVersion) },
             supportingContent = {
                 Column {
                     Text(
@@ -848,7 +854,7 @@ private fun AlbumRow(
                             CoverBadge("No cover", surfaces.inset, colors.onSurfaceVariant)
                         }
                         if (animStatus == true && !hasAnim) {
-                            CoverBadge("Available", tones.yellowContainer, tones.yellow)
+                            CoverBadge("Animated available", tones.yellowContainer, tones.yellow)
                         }
                         if (animStatus == false && !hasAnim) {
                             CoverBadge("Animated unavailable", tones.pinkContainer, tones.pink)
@@ -857,10 +863,10 @@ private fun AlbumRow(
                 }
             },
             trailingContent = {
-                if (checking) {
+                if (isChecking) {
                     // Same spinning icon as the rescan button, while the app checks for animated artwork
                     val spin = rememberInfiniteTransition(label = "check spin")
-                    val deg by spin.animateFloat(
+                    val degState = spin.animateFloat(
                         initialValue = 0f,
                         targetValue = 360f,
                         animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing)),
@@ -870,7 +876,7 @@ private fun AlbumRow(
                         painterResource(R.drawable.ic_refresh),
                         contentDescription = "Checking for animated artwork",
                         tint = colors.primary,
-                        modifier = Modifier.size(22.dp).graphicsLayer { rotationZ = deg },
+                        modifier = Modifier.size(22.dp).graphicsLayer { rotationZ = degState.value },
                     )
                 } else if (isMultiSelected) {
                     Icon(
@@ -888,7 +894,7 @@ private fun AlbumRow(
                     )
                 }
             },
-            modifier = Modifier.heightIn(min = 66.dp),
+            modifier = Modifier.heightIn(min = 72.dp),
         ) {
             Text(
                 first.albumName,
@@ -954,28 +960,56 @@ private fun segmentPair(connectPrev: Boolean, connectNext: Boolean): Pair<Int, I
     else -> 2 to 3
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-private fun animatedGroupShapes(segIdx: Int, segCount: Int, big: Dp, small: Dp): ListItemShapes {
-    val topTarget = if (segCount <= 1 || segIdx == 0) big else small
-    val bottomTarget = if (segCount <= 1 || segIdx == segCount - 1) big else small
-    val top by animateDpAsState(topTarget, CORNER_SPEC, label = "group top corner")
-    val bottom by animateDpAsState(bottomTarget, CORNER_SPEC, label = "group bottom corner")
-    val rest = RoundedCornerShape(
-        topStart = top.coerceAtLeast(0.dp),
-        topEnd = top.coerceAtLeast(0.dp),
-        bottomStart = bottom.coerceAtLeast(0.dp),
-        bottomEnd = bottom.coerceAtLeast(0.dp),
-    )
-    val m3 = ListItemDefaults.segmentedShapes(segIdx, segCount)
-    return ListItemShapes(
-        shape = rest,
-        selectedShape = rest,
-        pressedShape = m3.pressedShape,
-        focusedShape = m3.focusedShape,
-        hoveredShape = m3.hoveredShape,
-        draggedShape = m3.draggedShape,
-    )
+/** Delays row press feedback outside multi-selection so tapping an artist to expand doesn't flash. */
+private class DelayedPressInteractionSource(
+    private val scope: CoroutineScope,
+    var delayMs: Long,
+) : MutableInteractionSource {
+    private val _interactions = MutableSharedFlow<Interaction>(extraBufferCapacity = 16, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    override val interactions: Flow<Interaction> = _interactions
+    private var pendingPress: PressInteraction.Press? = null
+    private var pressJob: CoroutineJob? = null
+    private val forwarded = HashSet<PressInteraction.Press>()
+
+    override suspend fun emit(interaction: Interaction) {
+        when (interaction) {
+            is PressInteraction.Press -> {
+                pressJob?.cancel()
+                pendingPress = interaction
+                if (delayMs <= 0L) {
+                    pendingPress = null
+                    forwarded += interaction
+                    _interactions.emit(interaction)
+                } else {
+                    pressJob = scope.launch {
+                        delay(delayMs)
+                        if (pendingPress === interaction) {
+                            pendingPress = null
+                            forwarded += interaction
+                            _interactions.emit(interaction)
+                        }
+                    }
+                }
+            }
+            is PressInteraction.Release -> cancelOrForward(interaction.press, interaction)
+            is PressInteraction.Cancel -> cancelOrForward(interaction.press, interaction)
+            else -> _interactions.emit(interaction)
+        }
+    }
+
+    private suspend fun cancelOrForward(press: PressInteraction.Press, event: Interaction) {
+        if (pendingPress === press) {
+            pressJob?.cancel()
+            pendingPress = null
+        } else if (forwarded.remove(press)) {
+            _interactions.emit(event)
+        }
+    }
+
+    override fun tryEmit(interaction: Interaction): Boolean {
+        scope.launch { emit(interaction) }
+        return true
+    }
 }
 
 private fun letterForFlatItem(item: FlatItem, byTags: Boolean, sort: Sort): String {
@@ -1017,27 +1051,30 @@ private fun FastScrollbar(
             visible = false
         }
     }
-    val barAlpha by animateFloatAsState(if (visible || dragging) 1f else 0f, tween(220), label = "scrollbar alpha")
+    val barAlphaState = animateFloatAsState(if (visible || dragging) 1f else 0f, tween(220), label = "scrollbar alpha")
     val thumbW by animateDpAsState(if (dragging) 7.dp else 4.dp, tween(140), label = "scrollbar width")
     val thumbColor by animateColorAsState(if (dragging) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.45f), tween(140), label = "scrollbar color")
 
-    val layoutInfo = listState.layoutInfo
-    val totalItems = layoutInfo.totalItemsCount
-    val visibleItems = layoutInfo.visibleItemsInfo
-    val scrollFraction = if (dragging) {
-        dragFraction
-    } else {
-        val first = visibleItems.firstOrNull()
-        if (first == null || totalItems <= 1) 0f else {
-            val firstFrac = if (first.size > 0) (-first.offset.toFloat() / first.size.toFloat()).coerceIn(0f, 1f) else 0f
-            val exactFirst = first.index + firstFrac
-            val maxFirst = (totalItems - visibleItems.size).coerceAtLeast(1)
-            (exactFirst / maxFirst.toFloat()).coerceIn(0f, 1f)
-        }
-    }
-
     val thumbHeightPx = with(density) { 48.dp.toPx() }
     val usablePx = (trackHeightPx - thumbHeightPx).coerceAtLeast(1f)
+    val totalItems by remember { derivedStateOf { listState.layoutInfo.totalItemsCount } }
+    val scrollFraction by remember(usablePx) {
+        derivedStateOf {
+            if (dragging) {
+                dragFraction
+            } else {
+                val info = listState.layoutInfo
+                val vis = info.visibleItemsInfo
+                val first = vis.firstOrNull()
+                if (first == null || info.totalItemsCount <= 1) 0f else {
+                    val firstFrac = if (first.size > 0) (-first.offset.toFloat() / first.size.toFloat()).coerceIn(0f, 1f) else 0f
+                    val exactFirst = first.index + firstFrac
+                    val maxFirst = (info.totalItemsCount - vis.size).coerceAtLeast(1)
+                    (exactFirst / maxFirst.toFloat()).coerceIn(0f, 1f)
+                }
+            }
+        }
+    }
     val thumbTopPx = (scrollFraction * usablePx).coerceIn(0f, usablePx)
 
     val isAlpha = effectiveSort == Sort.ALBUM || effectiveSort == Sort.ARTIST
@@ -1117,7 +1154,8 @@ private fun FastScrollbar(
                     }
                 },
         ) {
-            if (barAlpha > 0.005f) {
+            val showBar by remember { derivedStateOf { visible || dragging || barAlphaState.value > 0.005f } }
+            if (showBar) {
                 Box(
                     Modifier
                         .align(Alignment.TopEnd)
@@ -1125,7 +1163,7 @@ private fun FastScrollbar(
                         .offset { IntOffset(0, thumbTopPx.roundToInt()) }
                         .width(thumbW)
                         .height(48.dp)
-                        .graphicsLayer { alpha = barAlpha }
+                        .graphicsLayer { alpha = barAlphaState.value }
                         .background(thumbColor, CircleShape),
                 )
             }
@@ -1141,17 +1179,13 @@ internal fun TrackCover(t: Track, byTags: Boolean, covers: CoverLoader, size: Dp
     val coverId = t.coverId
     val shape = remember(corner) { RoundedCornerShape(corner) }
     val cached = remember(key, coverId, coverVersion) { covers.cached(key, coverId) }
-    if (cached != null) {
-        val img = remember(cached) { cached.asImageBitmap() }
-        Box(
-            Modifier.size(size).clip(shape).background(surfaces.inset),
-            contentAlignment = Alignment.Center,
-        ) {
-            Image(img, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+    @Suppress("UNUSED_EXPRESSION")
+    byTags
+    val bitmap by produceState<Bitmap?>(initialValue = cached, key, coverId, t.docId, t.staticMediaId, coverVersion) {
+        if (cached != null) {
+            value = cached
+            return@produceState
         }
-        return
-    }
-    val bitmap by produceState<Bitmap?>(initialValue = null, key, coverId, t.docId, t.staticMediaId, byTags, coverVersion) {
         value = null
         var active = true
         covers.loadBitmap(
@@ -1159,7 +1193,7 @@ internal fun TrackCover(t: Track, byTags: Boolean, covers: CoverLoader, size: Dp
             tree = t.tree,
             coverId = coverId,
             firstTrackId = t.docId,
-            mediaId = t.media?.id?.takeIf { byTags },
+            mediaId = t.media?.id,
             staticMediaId = t.staticMediaId,
         ) {
             if (active) value = it
@@ -1170,8 +1204,8 @@ internal fun TrackCover(t: Track, byTags: Boolean, covers: CoverLoader, size: Dp
         Modifier.size(size).clip(shape).background(surfaces.inset),
         contentAlignment = Alignment.Center,
     ) {
-        val bmp = bitmap
-        val alpha by animateFloatAsState(if (bmp != null) 1f else 0f, tween(180), label = "cover fade")
+        val bmp = cached ?: bitmap
+        val alphaState = animateFloatAsState(if (bmp != null) 1f else 0f, tween(180), label = "cover fade")
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Icon(
                 painterResource(R.drawable.ic_music),
@@ -1180,15 +1214,25 @@ internal fun TrackCover(t: Track, byTags: Boolean, covers: CoverLoader, size: Dp
                 modifier = Modifier.size(if (size >= 48.dp) 24.dp else 20.dp),
             )
             if (bmp != null) {
+                val img = remember(bmp) { bmp.asImageBitmap() }
                 Image(
-                    bmp.asImageBitmap(),
+                    img,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize().graphicsLayer { this.alpha = alpha },
+                    modifier = Modifier.fillMaxSize().graphicsLayer { this.alpha = alphaState.value },
                 )
             }
         }
     }
+}
+
+private enum class EmptyState {
+    NO_FOLDERS,
+    MISSING_PERMISSION,
+    AWAITING_CHECK,
+    NO_SONGS,
+    REVEALING_NO_MATCH,
+    NOTHING_HERE,
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -1197,51 +1241,140 @@ private fun EmptyLibraryFooter(
     noFolders: Boolean,
     missingPermission: Boolean,
     scanning: Boolean,
+    awaitingAvailabilityCheck: Boolean,
+    revealing: Boolean,
+    totalAlbumCount: Int,
+    nf: NumberFormat,
     hasAnyTracks: Boolean,
     onPickFolders: () -> Unit,
     onRequestPermission: () -> Unit,
+    onStartAvailabilityCheck: () -> Unit,
+    onSkipAvailabilityCheck: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
-    val (icon, title, text) = when {
-        noFolders -> Triple(R.drawable.ic_folder, "No music folders yet", "Choose a root music folder (like Music) to see your albums here and allow saving covers.")
-        missingPermission -> Triple(R.drawable.ic_folder, "Media permission needed", "Allow audio, image and video access so MediaStore can list your albums and existing covers instantly.")
-        scanning -> Triple(R.drawable.ic_search, "Looking for albums…", "Querying MediaStore.")
-        !hasAnyTracks -> Triple(R.drawable.ic_music, "No songs found", "No audio files indexed inside the chosen folders yet.")
-        else -> Triple(R.drawable.ic_check, "Nothing here", "Pick another filter to see the other albums.")
+    val rawState: EmptyState? = when {
+        noFolders -> EmptyState.NO_FOLDERS
+        missingPermission -> EmptyState.MISSING_PERMISSION
+        awaitingAvailabilityCheck -> EmptyState.AWAITING_CHECK
+        scanning -> null
+        !hasAnyTracks -> EmptyState.NO_SONGS
+        revealing -> EmptyState.REVEALING_NO_MATCH
+        else -> EmptyState.NOTHING_HERE
     }
-    Column(
-        modifier.fillMaxWidth().padding(start = 24.dp, top = if (noFolders || missingPermission) 72.dp else 28.dp, end = 24.dp, bottom = 12.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Box(Modifier.size(72.dp).background(colors.primaryContainer, CircleShape), contentAlignment = Alignment.Center) {
-            Icon(painterResource(icon), contentDescription = null, tint = colors.onPrimaryContainer, modifier = Modifier.size(34.dp))
+    val shownState = rememberLastWhile(rawState != null, rawState) ?: return
+    val shownAlbumCount = rememberLastWhile(shownState == EmptyState.AWAITING_CHECK, totalAlbumCount)
+
+    AnimatedContent(
+        targetState = shownState,
+        transitionSpec = {
+            (fadeIn(tween(220, delayMillis = 50)) + slideInVertically(AppMotion.SpatialIntOffset) { it / 12 }) togetherWith
+                fadeOut(tween(120))
+        },
+        contentAlignment = Alignment.TopCenter,
+        label = "empty library state",
+        modifier = modifier.fillMaxWidth(),
+    ) { state ->
+        val (icon, title, text) = when (state) {
+            EmptyState.NO_FOLDERS -> Triple(
+                R.drawable.ic_folder,
+                "No music folders yet",
+                "Choose a root music folder (like Music) to see your albums here and allow saving covers.",
+            )
+            EmptyState.MISSING_PERMISSION -> Triple(
+                R.drawable.ic_folder,
+                "Media permission needed",
+                "Allow audio, image and video access so MediaStore can list your albums and existing covers instantly.",
+            )
+            EmptyState.AWAITING_CHECK -> Triple(
+                R.drawable.ic_search,
+                nf.plural(shownAlbumCount, "album", "albums") + " found",
+                "${AvailabilityChecker.INTRO}\nYou can also run this check later in Settings › Downloads.",
+            )
+            EmptyState.NO_SONGS -> Triple(
+                R.drawable.ic_music,
+                "No songs found",
+                "No audio files indexed inside the chosen folders yet.",
+            )
+            EmptyState.REVEALING_NO_MATCH -> Triple(
+                R.drawable.ic_search,
+                "No matches yet",
+                "Still checking your library…",
+            )
+            EmptyState.NOTHING_HERE -> Triple(
+                R.drawable.ic_check,
+                "Nothing here",
+                "Pick another filter to see the other albums.",
+            )
         }
-        Spacer(Modifier.height(16.dp))
-        Text(
-            title,
-            style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, fontWeight = FontWeight.Medium),
-            color = colors.onSurface,
-            textAlign = TextAlign.Center,
-        )
-        Spacer(Modifier.height(4.dp))
-        Text(
-            text,
-            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
-            color = colors.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-        )
-        if (noFolders || missingPermission) {
-            Spacer(Modifier.height(18.dp))
-            FilledTonalButton(
-                onClick = if (noFolders) onPickFolders else onRequestPermission,
-                shapes = ButtonDefaults.shapes(shape = CircleShape),
-                contentPadding = PaddingValues(horizontal = 22.dp),
-                modifier = Modifier.height(48.dp),
-            ) {
-                Icon(painterResource(if (noFolders) R.drawable.ic_add else R.drawable.ic_check), contentDescription = null, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.width(10.dp))
-                Text(if (noFolders) "Add folder" else "Grant access", style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp))
+        val centered = state == EmptyState.NO_FOLDERS ||
+            state == EmptyState.MISSING_PERMISSION ||
+            state == EmptyState.AWAITING_CHECK
+        Column(
+            Modifier.fillMaxWidth().padding(start = 24.dp, top = if (centered) 72.dp else 28.dp, end = 24.dp, bottom = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Box(Modifier.size(72.dp).background(colors.primaryContainer, CircleShape), contentAlignment = Alignment.Center) {
+                Icon(painterResource(icon), contentDescription = null, tint = colors.onPrimaryContainer, modifier = Modifier.size(34.dp))
+            }
+            Spacer(Modifier.height(16.dp))
+            Text(
+                title,
+                style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, fontWeight = FontWeight.Medium),
+                color = colors.onSurface,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text,
+                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
+                color = colors.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+            if (centered) {
+                Spacer(Modifier.height(18.dp))
+                FilledTonalButton(
+                    onClick = when (state) {
+                        EmptyState.NO_FOLDERS -> onPickFolders
+                        EmptyState.MISSING_PERMISSION -> onRequestPermission
+                        else -> onStartAvailabilityCheck
+                    },
+                    shapes = ButtonDefaults.shapes(shape = CircleShape),
+                    contentPadding = PaddingValues(horizontal = 22.dp),
+                    modifier = Modifier.height(48.dp),
+                ) {
+                    Icon(
+                        painterResource(
+                            when (state) {
+                                EmptyState.NO_FOLDERS -> R.drawable.ic_add
+                                EmptyState.MISSING_PERMISSION -> R.drawable.ic_check
+                                else -> R.drawable.ic_search
+                            },
+                        ),
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        when (state) {
+                            EmptyState.NO_FOLDERS -> "Add folder"
+                            EmptyState.MISSING_PERMISSION -> "Grant access"
+                            else -> "Check availability for every album"
+                        },
+                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp),
+                    )
+                }
+                if (state == EmptyState.AWAITING_CHECK) {
+                    Spacer(Modifier.height(8.dp))
+                    TextButton(
+                        onClick = onSkipAvailabilityCheck,
+                        shapes = ButtonDefaults.shapes(shape = CircleShape),
+                        contentPadding = PaddingValues(horizontal = 20.dp),
+                        modifier = Modifier.height(44.dp),
+                    ) {
+                        Text("Later", style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp))
+                    }
+                }
             }
         }
     }

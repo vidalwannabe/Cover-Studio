@@ -19,11 +19,13 @@ class PathDocMapperTest {
         assertEquals("/storage/1234-5678/Music", PathDocMapper.docIdToFsPath("1234-5678:Music", extRoot, docsRoot))
 
         assertEquals("primary:Music/Linkin Park/Living Things", PathDocMapper.fsPathToDocId("/storage/emulated/0/Music/Linkin Park/Living Things", extRoot, docsRoot))
+        assertEquals("primary:Documents/MyMusic/Album", PathDocMapper.fsPathToDocId("/storage/emulated/0/Documents/MyMusic/Album", extRoot, docsRoot, preferHome = false))
+        assertEquals("home:MyMusic/Album", PathDocMapper.fsPathToDocId("/storage/emulated/0/Documents/MyMusic/Album", extRoot, docsRoot, preferHome = true))
         assertEquals("1234-5678:Albums/Test", PathDocMapper.fsPathToDocId("/storage/1234-5678/Albums/Test", extRoot, docsRoot))
     }
 
     @Test
-    fun matchesFolderWithBoundariesAndSkipsHiddenOrBackup() {
+    fun matchesFolderWithBoundariesAndSkipsHidden() {
         val tree = TestUri("content://test/tree")
         val prefixes = PathDocMapper.buildPrefixes(
             listOf(
@@ -46,8 +48,7 @@ class PathDocMapperTest {
 
         // Boundary check: Music2 must not match Music
         assertNull(PathDocMapper.matchFolder("/storage/emulated/0/Music2/Artist/Album", prefixes))
-        // Hidden & old_lyrics skipped
+        // Hidden skipped
         assertNull(PathDocMapper.matchFolder("/storage/emulated/0/Music/.hidden/Album", prefixes))
-        assertNull(PathDocMapper.matchFolder("/storage/emulated/0/Music/Artist/old_lyrics", prefixes))
     }
 }

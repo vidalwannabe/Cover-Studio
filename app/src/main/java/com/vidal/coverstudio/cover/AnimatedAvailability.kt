@@ -4,6 +4,11 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.vidal.coverstudio.model.AlbumItem
 import com.vidal.coverstudio.model.Track
+import com.vidal.coverstudio.util.AppPrefs
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -18,8 +23,15 @@ import kotlinx.coroutines.flow.update
 object AnimatedAvailability {
     private const val KEY_MISSING = "anim_missing"
     private const val KEY_AVAILABLE = "anim_available"
+    private const val SAVE_DEBOUNCE_MS = 1500L
 
     private var prefs: SharedPreferences? = null
+    private val saveExecutor = Executors.newSingleThreadScheduledExecutor(ThreadFactory { r ->
+        Thread(r, "avail-save").apply { isDaemon = true }
+    })
+    private var pendingSave: ScheduledFuture<*>? = null
+    private val stateLock = Any()
+
     private val _missing = MutableStateFlow<Set<String>>(emptySet())
     val missing: StateFlow<Set<String>> = _missing.asStateFlow()
 
@@ -35,7 +47,7 @@ object AnimatedAvailability {
 
     fun init(ctx: Context) {
         if (prefs != null) return
-        val p = ctx.applicationContext.getSharedPreferences("app", Context.MODE_PRIVATE)
+        val p = ctx.applicationContext.getSharedPreferences(AppPrefs.PREFS_NAME, Context.MODE_PRIVATE)
         prefs = p
         _missing.value = p.getStringSet(KEY_MISSING, emptySet()).orEmpty().toSet()
         _available.value = p.getStringSet(KEY_AVAILABLE, emptySet()).orEmpty().toSet()
@@ -64,29 +76,53 @@ object AnimatedAvailability {
     fun markAvailable(album: AlbumItem) = mark(keyOf(album), has = true)
 
     private fun mark(k: String, has: Boolean) {
-        val into = if (has) _available else _missing
-        val other = if (has) _missing else _available
-        if (k in into.value && k !in other.value) return
-        into.update { it + k }
-        other.update { it - k }
-        save()
+        synchronized(stateLock) {
+            val into = if (has) _available else _missing
+            val other = if (has) _missing else _available
+            if (k in into.value && k !in other.value) return
+            into.update { it + k }
+            other.update { it - k }
+            _version.update { it + 1 }
+        }
+        scheduleSave()
     }
 
     fun clear() {
-        _missing.value = emptySet()
-        _available.value = emptySet()
-        save()
+        synchronized(stateLock) {
+            _missing.value = emptySet()
+            _available.value = emptySet()
+            _version.update { it + 1 }
+        }
+        flush()
     }
 
     fun setChecking(albumKey: String, on: Boolean) {
         _checking.update { if (on) it + albumKey else it - albumKey }
     }
 
-    private fun save() {
-        _version.update { it + 1 }
-        prefs?.edit()
-            ?.putStringSet(KEY_MISSING, HashSet(_missing.value))
-            ?.putStringSet(KEY_AVAILABLE, HashSet(_available.value))
-            ?.apply()
+    fun flush() {
+        synchronized(stateLock) {
+            pendingSave?.cancel(false)
+            pendingSave = null
+        }
+        writePrefsNow()
+    }
+
+    private fun scheduleSave() {
+        synchronized(stateLock) {
+            pendingSave?.cancel(false)
+            pendingSave = saveExecutor.schedule({ writePrefsNow() }, SAVE_DEBOUNCE_MS, TimeUnit.MILLISECONDS)
+        }
+    }
+
+    private fun writePrefsNow() {
+        val p = prefs ?: return
+        val (miss, avail) = synchronized(stateLock) {
+            HashSet(_missing.value) to HashSet(_available.value)
+        }
+        p.edit()
+            .putStringSet(KEY_MISSING, miss)
+            .putStringSet(KEY_AVAILABLE, avail)
+            .apply()
     }
 }

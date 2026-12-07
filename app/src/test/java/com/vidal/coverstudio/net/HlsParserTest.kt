@@ -40,6 +40,7 @@ class HlsParserTest {
         assertEquals("768x768 H.264", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.Q768)?.dropdownLabel)
         assertEquals("2160x2160 HEVC", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.BEST)?.dropdownLabel)
         // Codec-specific defaults from Settings
+        assertEquals(AnimatedQualityPref.Q2160_HEVC, AnimatedQualityPref.of(null))
         assertEquals("1080x1080 HEVC", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.Q1080_HEVC)?.dropdownLabel)
         assertEquals("2160x2160 HEVC", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.Q2160_HEVC)?.dropdownLabel)
         // No HEVC at 486: nearest height (768) in the requested codec

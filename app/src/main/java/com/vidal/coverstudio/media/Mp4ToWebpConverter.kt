@@ -20,6 +20,7 @@ import java.io.IOException
 object Mp4ToWebpConverter {
     private const val TARGET_FPS = 15
     private const val STEP_US = 1_000_000L / TARGET_FPS
+    private const val CAPTURE_TOLERANCE_US = 2_000L
     private const val MAX_DURATION_US = 30_000_000L
     private const val MAX_WEBP_DIM = 1080
     private const val WEBP_QUALITY = 80
@@ -62,6 +63,7 @@ object Mp4ToWebpConverter {
     ): DecodedSet? {
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
+        var bitmap: Bitmap? = null
         try {
             extractor.setDataSource(mp4File.absolutePath)
             var trackIndex = -1
@@ -97,9 +99,8 @@ object Mp4ToWebpConverter {
             var inputDone = false
             var outputDone = false
             var nextCaptureUs = 0L
-            var lastPtsUs = 0L
             val argb = IntArray(outW * outH)
-            val bitmap = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+            bitmap = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
             val frames = mutableListOf<AnimatedWebpMuxer.Frame>()
             val timestamps = mutableListOf<Long>()
 
@@ -110,17 +111,13 @@ object Mp4ToWebpConverter {
                     if (inIdx >= 0) {
                         val buf = codec.getInputBuffer(inIdx)!!
                         val sampleSize = extractor.readSampleData(buf, 0)
-                        if (sampleSize < 0) {
+                        val pts = if (sampleSize >= 0) extractor.sampleTime else 0L
+                        if (sampleSize < 0 || pts > MAX_DURATION_US) {
                             codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                             inputDone = true
                         } else {
-                            val pts = extractor.sampleTime
                             codec.queueInputBuffer(inIdx, 0, sampleSize, pts, 0)
-                            if (pts > MAX_DURATION_US) {
-                                inputDone = true
-                            } else {
-                                extractor.advance()
-                            }
+                            extractor.advance()
                         }
                     }
                 }
@@ -130,7 +127,10 @@ object Mp4ToWebpConverter {
                     var image: Image? = null
                     try {
                         val eos = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
-                        if (info.size > 0 && info.presentationTimeUs >= nextCaptureUs && info.presentationTimeUs <= MAX_DURATION_US) {
+                        if (info.size > 0 &&
+                            info.presentationTimeUs + CAPTURE_TOLERANCE_US >= nextCaptureUs &&
+                            info.presentationTimeUs <= MAX_DURATION_US
+                        ) {
                             image = codec.getOutputImage(outIdx)
                             if (image != null) {
                                 yuvImageToScaledArgb(image, argb, outW, outH)
@@ -138,9 +138,10 @@ object Mp4ToWebpConverter {
                                 val webpBytes = compressWebp(bitmap)
                                 frames += AnimatedWebpMuxer.Frame(webpBytes, durationMs = (STEP_US / 1000L).toInt())
                                 timestamps += info.presentationTimeUs
-                                nextCaptureUs = info.presentationTimeUs + STEP_US
-                                lastPtsUs = info.presentationTimeUs
-                                onProgress((lastPtsUs.toFloat() / durationUs.toFloat()).coerceIn(0f, 0.95f))
+                                // Advance on a fixed grid to avoid drift/jitter on 30fps/60fps sources
+                                nextCaptureUs += STEP_US
+                                while (nextCaptureUs <= info.presentationTimeUs) nextCaptureUs += STEP_US
+                                onProgress((info.presentationTimeUs.toFloat() / durationUs.toFloat()).coerceIn(0f, 0.95f))
                             }
                         }
                         if (eos) outputDone = true
@@ -150,11 +151,11 @@ object Mp4ToWebpConverter {
                     }
                 }
             }
-            bitmap.recycle()
             if (frames.isEmpty()) return null
-            val adjusted = applyFrameDurations(frames, timestamps)
+            val adjusted = applyFrameDurations(frames, timestamps, durationUs)
             return DecodedSet(outW, outH, adjusted)
         } finally {
+            try { bitmap?.recycle() } catch (_: Exception) { }
             try { codec?.stop() } catch (_: Exception) { }
             try { codec?.release() } catch (_: Exception) { }
             try { extractor.release() } catch (_: Exception) { }
@@ -190,7 +191,8 @@ object Mp4ToWebpConverter {
                     }
                 }
                 if (bmp != null) {
-                    frames += AnimatedWebpMuxer.Frame(compressWebp(bmp), stepMs.toInt())
+                    val dur = if (i == count - 1) (durMs - i * stepMs).toInt().coerceIn(20, 1000) else stepMs.toInt()
+                    frames += AnimatedWebpMuxer.Frame(compressWebp(bmp), dur)
                     bmp.recycle()
                 }
                 onProgress(((i + 1).toFloat() / count.toFloat()).coerceIn(0f, 0.95f))
@@ -204,14 +206,20 @@ object Mp4ToWebpConverter {
     private fun applyFrameDurations(
         frames: List<AnimatedWebpMuxer.Frame>,
         timestampsUs: List<Long>,
+        durationUs: Long,
     ): List<AnimatedWebpMuxer.Frame> {
-        if (frames.size <= 1) return frames
+        if (frames.isEmpty()) return frames
         val defaultMs = (STEP_US / 1000L).toInt()
+        if (frames.size == 1) {
+            val singleMs = (durationUs / 1000L).toInt().coerceIn(20, 1000)
+            return listOf(frames[0].copy(durationMs = singleMs))
+        }
         return frames.mapIndexed { idx, f ->
             val durMs = if (idx < timestampsUs.lastIndex) {
                 ((timestampsUs[idx + 1] - timestampsUs[idx]) / 1000L).toInt().coerceIn(20, 1000)
             } else {
-                defaultMs
+                val tailUs = durationUs - timestampsUs[idx]
+                if (tailUs > 0L) (tailUs / 1000L).toInt().coerceIn(20, 1000) else defaultMs
             }
             f.copy(durationMs = durMs)
         }
@@ -249,30 +257,80 @@ object Mp4ToWebpConverter {
         val vRow = planes[2].rowStride
         val vPix = planes[2].pixelStride
 
+        if (srcW == dstW && srcH == dstH) {
+            for (dy in 0 until dstH) {
+                val sy = crop.top + dy
+                val yBase = sy * yRow
+                val uvBaseY = sy ushr 1
+                val uBase = uvBaseY * uRow
+                val vBase = uvBaseY * vRow
+                val outRow = dy * dstW
+                for (dx in 0 until dstW) {
+                    val sx = crop.left + dx
+                    val y = (yBuf.get(yBase + sx * yPix).toInt() and 0xFF) - 16
+                    val uvX = sx ushr 1
+                    val u = (uBuf.get(uBase + uvX * uPix).toInt() and 0xFF) - 128
+                    val v = (vBuf.get(vBase + uvX * vPix).toInt() and 0xFF) - 128
+                    outArgb[outRow + dx] = yuvToArgb(y, u, v)
+                }
+            }
+            return
+        }
+
+        // Fixed-point (16.16) bilinear interpolation on luma + nearest chroma when scaling down/up
+        val maxSx = (srcW - 1).coerceAtLeast(0)
+        val maxSy = (srcH - 1).coerceAtLeast(0)
+        val stepX = if (dstW > 1) ((maxSx shl 16) / (dstW - 1)) else 0
+        val stepY = if (dstH > 1) ((maxSy shl 16) / (dstH - 1)) else 0
+
         for (dy in 0 until dstH) {
-            val sy = crop.top + (dy * srcH) / dstH
-            val yBase = sy * yRow
-            val uvBaseY = sy ushr 1
-            val uBase = uvBaseY * uRow
-            val vBase = uvBaseY * vRow
+            val fy = dy * stepY
+            val sy0 = (fy ushr 16).coerceIn(0, maxSy)
+            val sy1 = (sy0 + 1).coerceAtMost(maxSy)
+            val wy = (fy and 0xFFFF) shr 8 // 0..255
+            val iwy = 256 - wy
+            val ay0 = crop.top + sy0
+            val ay1 = crop.top + sy1
+            val yBase0 = ay0 * yRow
+            val yBase1 = ay1 * yRow
+            val uvY = ((ay0 + if (wy >= 128 && ay1 > ay0) 1 else 0) ushr 1)
+            val uBase = uvY * uRow
+            val vBase = uvY * vRow
             val outRow = dy * dstW
+
             for (dx in 0 until dstW) {
-                val sx = crop.left + (dx * srcW) / dstW
-                val y = (yBuf.get(yBase + sx * yPix).toInt() and 0xFF) - 16
-                val uvX = sx ushr 1
+                val fx = dx * stepX
+                val sx0 = (fx ushr 16).coerceIn(0, maxSx)
+                val sx1 = (sx0 + 1).coerceAtMost(maxSx)
+                val wx = (fx and 0xFFFF) shr 8 // 0..255
+                val iwx = 256 - wx
+                val ax0 = crop.left + sx0
+                val ax1 = crop.left + sx1
+
+                val y00 = yBuf.get(yBase0 + ax0 * yPix).toInt() and 0xFF
+                val y10 = yBuf.get(yBase0 + ax1 * yPix).toInt() and 0xFF
+                val y01 = yBuf.get(yBase1 + ax0 * yPix).toInt() and 0xFF
+                val y11 = yBuf.get(yBase1 + ax1 * yPix).toInt() and 0xFF
+                val yTop = y00 * iwx + y10 * wx
+                val yBot = y01 * iwx + y11 * wx
+                val ySample = ((yTop * iwy + yBot * wy) ushr 16) - 16
+
+                val uvX = (ax0 + if (wx >= 128 && ax1 > ax0) 1 else 0) ushr 1
                 val u = (uBuf.get(uBase + uvX * uPix).toInt() and 0xFF) - 128
                 val v = (vBuf.get(vBase + uvX * vPix).toInt() and 0xFF) - 128
-
-                val c = if (y < 0) 0 else y
-                val r = (298 * c + 409 * v + 128) shr 8
-                val g = (298 * c - 100 * u - 208 * v + 128) shr 8
-                val b = (298 * c + 516 * u + 128) shr 8
-
-                val rc = if (r < 0) 0 else if (r > 255) 255 else r
-                val gc = if (g < 0) 0 else if (g > 255) 255 else g
-                val bc = if (b < 0) 0 else if (b > 255) 255 else b
-                outArgb[outRow + dx] = (0xFF shl 24) or (rc shl 16) or (gc shl 8) or bc
+                outArgb[outRow + dx] = yuvToArgb(ySample, u, v)
             }
         }
+    }
+
+    private fun yuvToArgb(y: Int, u: Int, v: Int): Int {
+        val c = if (y < 0) 0 else y
+        val r = (298 * c + 409 * v + 128) shr 8
+        val g = (298 * c - 100 * u - 208 * v + 128) shr 8
+        val b = (298 * c + 516 * u + 128) shr 8
+        val rc = if (r < 0) 0 else if (r > 255) 255 else r
+        val gc = if (g < 0) 0 else if (g > 255) 255 else g
+        val bc = if (b < 0) 0 else if (b > 255) 255 else b
+        return (0xFF shl 24) or (rc shl 16) or (gc shl 8) or bc
     }
 }

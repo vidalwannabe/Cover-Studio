@@ -1,12 +1,13 @@
 package com.vidal.coverstudio.media
 
+import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.OutputStream
 
 /**
  * Pure-Kotlin Animated WebP RIFF muxer.
  * Takes individual single-frame WebP byte arrays (from Android Bitmap.compress) and
- * packs their bitstream chunks (ALPH + VP8/VP8L) into VP8X + ANIM + ANMF frames.
+ * streams their bitstream chunks (ALPH + VP8/VP8L) into VP8X + ANIM + ANMF frames.
  */
 object AnimatedWebpMuxer {
 
@@ -23,51 +24,55 @@ object AnimatedWebpMuxer {
         }
         val anyAlpha = extracted.any { it.first.hasAlpha }
 
-        val body = ByteArrayOutputStream(64 * 1024)
-        // WEBP signature
-        body.write("WEBP".toByteArray(Charsets.US_ASCII))
+        // Compute exact RIFF payload size upfront to stream directly without duplicating the full file in RAM:
+        // "WEBP" (4) + VP8X (8 + 10) + ANIM (8 + 6) + sum(ANMF: 8 + 16 + payload + oddPad)
+        var riffBodySize = 4 + (8 + 10) + (8 + 6)
+        for ((bitstream, _) in extracted) {
+            val payloadSize = 16 + bitstream.payload.size
+            riffBodySize += 8 + payloadSize + (payloadSize and 1)
+        }
+
+        val bufOut = BufferedOutputStream(out, 32 * 1024)
+        // RIFF header
+        bufOut.write(FOURCC_RIFF)
+        writeLe32(bufOut, riffBodySize)
+        bufOut.write(FOURCC_WEBP)
 
         // VP8X chunk (10 bytes payload)
-        body.write("VP8X".toByteArray(Charsets.US_ASCII))
-        writeLe32(body, 10)
+        bufOut.write(FOURCC_VP8X)
+        writeLe32(bufOut, 10)
         val flags = 0x02 or (if (anyAlpha) 0x10 else 0x00)
-        body.write(flags)
-        body.write(0)
-        body.write(0)
-        body.write(0)
-        writeLe24(body, width - 1)
-        writeLe24(body, height - 1)
+        bufOut.write(flags)
+        bufOut.write(0)
+        bufOut.write(0)
+        bufOut.write(0)
+        writeLe24(bufOut, width - 1)
+        writeLe24(bufOut, height - 1)
 
         // ANIM chunk (6 bytes payload: BGRA background + loopCount)
-        body.write("ANIM".toByteArray(Charsets.US_ASCII))
-        writeLe32(body, 6)
-        body.write(0x00)
-        body.write(0x00)
-        body.write(0x00)
-        body.write(0xFF)
-        writeLe16(body, loopCount.coerceIn(0, 65535))
+        bufOut.write(FOURCC_ANIM)
+        writeLe32(bufOut, 6)
+        bufOut.write(0x00)
+        bufOut.write(0x00)
+        bufOut.write(0x00)
+        bufOut.write(0xFF)
+        writeLe16(bufOut, loopCount.coerceIn(0, 65535))
 
         // ANMF chunks
         for ((bitstream, durationMs) in extracted) {
             val payloadSize = 16 + bitstream.payload.size
-            body.write("ANMF".toByteArray(Charsets.US_ASCII))
-            writeLe32(body, payloadSize)
-            writeLe24(body, 0) // frame X / 2
-            writeLe24(body, 0) // frame Y / 2
-            writeLe24(body, width - 1)
-            writeLe24(body, height - 1)
-            writeLe24(body, durationMs)
-            body.write(0x02) // do not blend (1 << 1), do not dispose (0)
-            body.write(bitstream.payload)
-            if ((payloadSize and 1) == 1) body.write(0)
+            bufOut.write(FOURCC_ANMF)
+            writeLe32(bufOut, payloadSize)
+            writeLe24(bufOut, 0) // frame X / 2
+            writeLe24(bufOut, 0) // frame Y / 2
+            writeLe24(bufOut, width - 1)
+            writeLe24(bufOut, height - 1)
+            writeLe24(bufOut, durationMs)
+            bufOut.write(0x02) // do not blend (1 << 1), do not dispose (0)
+            bufOut.write(bitstream.payload)
+            if ((payloadSize and 1) == 1) bufOut.write(0)
         }
-
-        val bodyBytes = body.toByteArray()
-        val riffHeader = ByteArrayOutputStream(8)
-        riffHeader.write("RIFF".toByteArray(Charsets.US_ASCII))
-        writeLe32(riffHeader, bodyBytes.size)
-        out.write(riffHeader.toByteArray())
-        out.write(bodyBytes)
+        bufOut.flush()
     }
 
     /** Extracts ALPH + VP8/VP8L chunks (with 8-byte chunk headers & padding) from a single-frame WebP. */
@@ -101,24 +106,30 @@ object AnimatedWebpMuxer {
         return Bitstream(bytes, hasAlpha)
     }
 
+    private val FOURCC_RIFF = "RIFF".toByteArray(Charsets.US_ASCII)
+    private val FOURCC_WEBP = "WEBP".toByteArray(Charsets.US_ASCII)
+    private val FOURCC_VP8X = "VP8X".toByteArray(Charsets.US_ASCII)
+    private val FOURCC_ANIM = "ANIM".toByteArray(Charsets.US_ASCII)
+    private val FOURCC_ANMF = "ANMF".toByteArray(Charsets.US_ASCII)
+
     private fun readLe32(b: ByteArray, p: Int): Int =
         (b[p].toInt() and 0xFF) or
             ((b[p + 1].toInt() and 0xFF) shl 8) or
             ((b[p + 2].toInt() and 0xFF) shl 16) or
             ((b[p + 3].toInt() and 0xFF) shl 24)
 
-    private fun writeLe16(out: ByteArrayOutputStream, v: Int) {
+    private fun writeLe16(out: OutputStream, v: Int) {
         out.write(v and 0xFF)
         out.write((v ushr 8) and 0xFF)
     }
 
-    private fun writeLe24(out: ByteArrayOutputStream, v: Int) {
+    private fun writeLe24(out: OutputStream, v: Int) {
         out.write(v and 0xFF)
         out.write((v ushr 8) and 0xFF)
         out.write((v ushr 16) and 0xFF)
     }
 
-    private fun writeLe32(out: ByteArrayOutputStream, v: Int) {
+    private fun writeLe32(out: OutputStream, v: Int) {
         out.write(v and 0xFF)
         out.write((v ushr 8) and 0xFF)
         out.write((v ushr 16) and 0xFF)

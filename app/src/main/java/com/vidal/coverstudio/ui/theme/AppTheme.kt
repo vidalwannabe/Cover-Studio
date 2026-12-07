@@ -10,6 +10,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.LocalActivity
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
@@ -267,6 +268,22 @@ private val DarkFixed = darkColorScheme(
 fun groupItemShapes(index: Int, count: Int, big: Dp = 24.dp, small: Dp = 6.dp): ListItemShapes {
     val top = if (index == 0) big else small
     val bottom = if (index == count - 1) big else small
+    return buildGroupShapes(index, count, top, bottom)
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun animatedGroupShapes(segIdx: Int, segCount: Int, big: Dp = 24.dp, small: Dp = 6.dp): ListItemShapes {
+    val topTarget = if (segCount <= 1 || segIdx == 0) big else small
+    val bottomTarget = if (segCount <= 1 || segIdx == segCount - 1) big else small
+    val top by animateDpAsState(topTarget, AppMotion.SpatialDp, label = "group top corner")
+    val bottom by animateDpAsState(bottomTarget, AppMotion.SpatialDp, label = "group bottom corner")
+    return buildGroupShapes(segIdx, segCount, top.coerceAtLeast(0.dp), bottom.coerceAtLeast(0.dp))
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun buildGroupShapes(index: Int, count: Int, top: Dp, bottom: Dp): ListItemShapes {
     val rest = RoundedCornerShape(topStart = top, topEnd = top, bottomStart = bottom, bottomEnd = bottom)
     val m3 = ListItemDefaults.segmentedShapes(index, count)
     return ListItemShapes(
