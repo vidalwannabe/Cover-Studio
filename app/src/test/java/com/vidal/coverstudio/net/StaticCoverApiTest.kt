@@ -140,4 +140,41 @@ class StaticCoverApiTest {
         val rankedTdoSS = StaticCoverApi.rankEditionUrls(emptyList(), artistCollections, "Eminem", "The Death of Slim Shady (Coup De Grâce)")
         assertEquals(listOf(1767753621L, 1755022177L), rankedTdoSS.map { it.collectionId })
     }
+
+    @Test
+    fun cleansAmendedEditedCensoredAndResolvesFallbackArtistIdForExplicitOnlyAlbums() {
+        assertEquals(
+            "Life After Death",
+            AlbumQueryUtil.cleanAlbum("Life After Death [Amended Version] (2014 Remaster)"),
+        )
+        assertEquals("Album Title", AlbumQueryUtil.cleanAlbum("Album Title (Edited)"))
+        assertEquals("Album Title", AlbumQueryUtil.cleanAlbum("Album Title [Censored]"))
+
+        val searchJson = """
+            {"resultCount":3,"results":[
+              {"wrapperType":"collection","collectionId":1652915746,"artistId":635550,"artistName":"TobyMac","collectionName":"Life After Death","collectionViewUrl":"https://music.apple.com/us/album/life-after-death/1652915746?uo=4","collectionExplicitness":"notExplicit"},
+              {"wrapperType":"collection","collectionId":204669415,"artistId":5499810,"artistName":"The Notorious B.I.G.","collectionName":"Ready To Die the Remaster","collectionViewUrl":"https://music.apple.com/us/album/ready-to-die-the-remaster/204669415?uo=4","collectionExplicitness":"cleaned"},
+              {"wrapperType":"collection","collectionId":217613303,"artistId":5499810,"artistName":"The Notorious B.I.G.","collectionName":"Greatest Hits","collectionViewUrl":"https://music.apple.com/us/album/greatest-hits/217613303?uo=4","collectionExplicitness":"cleaned"}
+            ]}
+        """.trimIndent()
+        val lookup = StaticCoverApi.parseItunesSearchLookup(searchJson, "The Notorious B.I.G.", "Life After Death")
+        assertEquals(0, lookup.refs.size)
+        assertEquals(5499810L, lookup.fallbackArtistId)
+
+        val blankArtistLookup = StaticCoverApi.parseItunesSearchLookup(searchJson, "", "Life After Death")
+        assertEquals(null, blankArtistLookup.fallbackArtistId)
+
+        val bigCollections = listOf(
+            ItunesArtistCollection(1627155341L, 5499810L, "The Notorious B.I.G.", "Life After Death (25th Anniversary Super Deluxe Edition)", "https://music.apple.com/us/album/life-after-death-25th-anniversary-super-deluxe-edition/1627155341", false),
+            ItunesArtistCollection(906888433L, 5499810L, "The Notorious B.I.G.", "Life After Death (2014 Remaster)", "https://music.apple.com/us/album/life-after-death-2014-remaster/906888433", false),
+            ItunesArtistCollection(906586710L, 5499810L, "The Notorious B.I.G.", "Life After Death [Amended Version] (2014 Remaster)", "https://music.apple.com/us/album/life-after-death-amended-version-2014-remaster/906586710", true),
+        )
+        val rankedBig = StaticCoverApi.rankEditionUrls(
+            emptyList(),
+            bigCollections,
+            "The Notorious B.I.G.",
+            "Life After Death",
+        )
+        assertEquals(listOf(1627155341L, 906888433L, 906586710L), rankedBig.map { it.collectionId })
+    }
 }

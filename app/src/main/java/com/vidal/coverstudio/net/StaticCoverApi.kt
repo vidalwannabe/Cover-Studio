@@ -69,6 +69,11 @@ internal data class ItunesArtistCollection(
     val isCleaned: Boolean,
 )
 
+internal data class ItunesSearchLookup(
+    val refs: List<ItunesAlbumRef>,
+    val fallbackArtistId: Long?,
+)
+
 /**
  * Searches static album covers across iTunes, Deezer, and Cover Art Archive (MusicBrainz).
  */
@@ -214,23 +219,29 @@ object StaticCoverApi {
     private fun normalizeAppleMusicUrl(rawUrl: String?): String? =
         rawUrl?.substringBefore('?')?.takeIf { it.contains("music.apple.com/") }
 
-    internal fun searchItunesAlbumRefs(
+    internal fun searchItunesSearchLookup(
         artist: String,
         album: String,
         isCancelled: () -> Boolean = { false },
-    ): List<ItunesAlbumRef> {
+    ): ItunesSearchLookup {
         val main = AlbumQueryUtil.mainArtist(artist)
         val cleanAlb = AlbumQueryUtil.cleanAlbum(album)
         val term = if (main.isNotEmpty()) "$main $cleanAlb" else cleanAlb
-        if (term.isBlank()) return emptyList()
+        if (term.isBlank()) return ItunesSearchLookup(emptyList(), null)
         val url = "https://itunes.apple.com/search?term=${URLEncoder.encode(term, "UTF-8")}&media=music&entity=album&limit=10"
-        val body = Net.getText(url, label = "iTunes", pace = itunesPacer, isCancelled = isCancelled) ?: return emptyList()
-        return parseItunesAlbumRefs(body, artist, album)
+        val body = Net.getText(url, label = "iTunes", pace = itunesPacer, isCancelled = isCancelled)
+            ?: return ItunesSearchLookup(emptyList(), null)
+        return parseItunesSearchLookup(body, artist, album)
     }
 
-    internal fun parseItunesAlbumRefs(body: String, artist: String, album: String): List<ItunesAlbumRef> {
-        val arr = runCatching { JSONObject(body).optJSONArray("results") }.getOrNull() ?: return emptyList()
+    internal fun parseItunesAlbumRefs(body: String, artist: String, album: String): List<ItunesAlbumRef> =
+        parseItunesSearchLookup(body, artist, album).refs
+
+    internal fun parseItunesSearchLookup(body: String, artist: String, album: String): ItunesSearchLookup {
+        val arr = runCatching { JSONObject(body).optJSONArray("results") }.getOrNull()
+            ?: return ItunesSearchLookup(emptyList(), null)
         val out = ArrayList<ItunesAlbumRef>()
+        var fallbackArtistId: Long? = null
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
             val wrapper = o.optNonBlank("wrapperType")
@@ -240,11 +251,15 @@ object StaticCoverApi {
             val candAlbum = o.optNonBlank("collectionName") ?: continue
             val candArtist = o.optNonBlank("artistName") ?: continue
             if (!AlbumQueryUtil.sameArtist(candArtist, artist)) continue
+            val artistId = o.optLong("artistId", -1L).takeIf { it > 0L }
+            if (fallbackArtistId == null && artist.isNotBlank() && artistId != null) {
+                fallbackArtistId = artistId
+            }
             val score = AlbumQueryUtil.albumMatchScore(candAlbum, album)
             if (score < 2) continue
             out += ItunesAlbumRef(
                 collectionId = collectionId,
-                artistId = o.optLong("artistId", -1L).takeIf { it > 0L },
+                artistId = artistId,
                 artist = candArtist,
                 title = candAlbum,
                 viewUrl = normalizeAppleMusicUrl(o.optNonBlank("collectionViewUrl")),
@@ -252,11 +267,12 @@ object StaticCoverApi {
                 matchScore = score,
             )
         }
-        return out.sortedWith(
+        val sorted = out.sortedWith(
             compareByDescending<ItunesAlbumRef> { it.matchScore }
                 .thenBy { it.isCleaned }
                 .thenByDescending { it.collectionId },
         )
+        return ItunesSearchLookup(sorted, fallbackArtistId)
     }
 
     internal fun lookupArtistAlbums(
