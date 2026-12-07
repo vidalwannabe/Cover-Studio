@@ -65,4 +65,79 @@ class StaticCoverApiTest {
         assertEquals("\$ome \$exy \$ongs 4 U", cand.title)
         assertEquals(true, cand.matchScore >= 2)
     }
+
+    @Test
+    fun cleansAnniversaryAndColonEditionSuffixesWithoutTouchingLpVsLp2() {
+        assertEquals("The Marshall Mathers LP", AlbumQueryUtil.cleanAlbum("The Marshall Mathers LP (25th Anniversary)"))
+        assertEquals(
+            "The Death of Slim Shady (Coup De Grâce)",
+            AlbumQueryUtil.cleanAlbum("The Death of Slim Shady (Coup De Grâce): Expanded Mourner’s Edition"),
+        )
+        assertEquals("Curtain Call: The Hits", AlbumQueryUtil.cleanAlbum("Curtain Call: The Hits"))
+        assertEquals(
+            1,
+            AlbumQueryUtil.albumMatchScore("The Marshall Mathers LP2 (Expanded Edition)", "The Marshall Mathers LP"),
+        )
+    }
+
+    @Test
+    fun parsesItunesAlbumRefsAndArtistCollections() {
+        val searchJson = """
+            {"resultCount":3,"results":[
+              {"wrapperType":"track","collectionId":999,"artistId":111051,"artistName":"Eminem","collectionName":"The Marshall Mathers LP2"},
+              {"wrapperType":"collection","collectionId":1440862900,"artistId":111051,"artistName":"Eminem","collectionName":"The Marshall Mathers LP2 (Deluxe)","collectionViewUrl":"https://music.apple.com/us/album/the-marshall-mathers-lp2-deluxe/1440862900?uo=4","collectionExplicitness":"cleaned"},
+              {"wrapperType":"collection","collectionId":1440906504,"artistId":111051,"artistName":"Eminem","collectionName":"The Marshall Mathers LP","collectionViewUrl":"https://music.apple.com/us/album/the-marshall-mathers-lp/1440906504?uo=4","collectionExplicitness":"cleaned"}
+            ]}
+        """.trimIndent()
+        val refs = StaticCoverApi.parseItunesAlbumRefs(searchJson, "Eminem", "The Marshall Mathers LP2")
+        assertEquals(1, refs.size)
+        assertEquals(1440862900L, refs[0].collectionId)
+        assertEquals(111051L, refs[0].artistId)
+        assertEquals("https://music.apple.com/us/album/the-marshall-mathers-lp2-deluxe/1440862900", refs[0].viewUrl)
+        assertEquals(true, refs[0].isCleaned)
+
+        val lookupJson = """
+            {"resultCount":3,"results":[
+              {"wrapperType":"artist","artistId":111051,"artistName":"Eminem"},
+              {"wrapperType":"collection","collectionId":1711706285,"artistId":111051,"artistName":"Eminem","collectionName":"The Marshall Mathers LP2 (Expanded Edition)","collectionViewUrl":"https://music.apple.com/us/album/the-marshall-mathers-lp2-expanded-edition/1711706285?uo=4","collectionExplicitness":"explicit"},
+              {"wrapperType":"collection","collectionId":1440858761,"artistId":111051,"artistName":"Eminem","collectionName":"The Marshall Mathers LP2","collectionViewUrl":"https://music.apple.com/us/album/the-marshall-mathers-lp2/1440858761?uo=4","collectionExplicitness":"cleaned"}
+            ]}
+        """.trimIndent()
+        val collections = StaticCoverApi.parseArtistCollections(lookupJson)
+        assertEquals(2, collections.size)
+        assertEquals(false, collections[0].isCleaned)
+        assertEquals(true, collections[1].isCleaned)
+    }
+
+    @Test
+    fun ranksExplicitAndAlternateEditionsAheadOfCleanedAndBase() {
+        val artistCollections = listOf(
+            ItunesArtistCollection(1440866782L, 111051L, "Eminem", "The Marshall Mathers LP", "https://music.apple.com/us/album/the-marshall-mathers-lp/1440866782", false),
+            ItunesArtistCollection(1440906504L, 111051L, "Eminem", "The Marshall Mathers LP", "https://music.apple.com/us/album/the-marshall-mathers-lp/1440906504", true),
+            ItunesArtistCollection(1815859171L, 111051L, "Eminem", "The Marshall Mathers LP (25th Anniversary)", "https://music.apple.com/us/album/the-marshall-mathers-lp-25th-anniversary/1815859171", false),
+            ItunesArtistCollection(1440819356L, 111051L, "Eminem", "The Marshall Mathers LP2", "https://music.apple.com/us/album/the-marshall-mathers-lp2/1440819356", false),
+            ItunesArtistCollection(1440858761L, 111051L, "Eminem", "The Marshall Mathers LP2", "https://music.apple.com/us/album/the-marshall-mathers-lp2/1440858761", true),
+            ItunesArtistCollection(1440862963L, 111051L, "Eminem", "The Marshall Mathers LP2 (Deluxe)", "https://music.apple.com/us/album/the-marshall-mathers-lp2-deluxe/1440862963", false),
+            ItunesArtistCollection(1440862900L, 111051L, "Eminem", "The Marshall Mathers LP2 (Deluxe)", "https://music.apple.com/us/album/the-marshall-mathers-lp2-deluxe/1440862900", true),
+            ItunesArtistCollection(1711706285L, 111051L, "Eminem", "The Marshall Mathers LP2 (Expanded Edition)", "https://music.apple.com/us/album/the-marshall-mathers-lp2-expanded-edition/1711706285", false),
+            ItunesArtistCollection(1755022177L, 111051L, "Eminem", "The Death of Slim Shady (Coup De Grâce)", "https://music.apple.com/us/album/the-death-of-slim-shady-coup-de-gr%C3%A2ce/1755022177", false),
+            ItunesArtistCollection(1767753621L, 111051L, "Eminem", "The Death of Slim Shady (Coup De Grâce): Expanded Mourner’s Edition", "https://music.apple.com/us/album/the-death-of-slim-shady-coup-de-gr%C3%A2ce/1767753621", false),
+        )
+        val searchRefsLp2 = listOf(
+            ItunesAlbumRef(1440862900L, 111051L, "Eminem", "The Marshall Mathers LP2 (Deluxe)", "https://music.apple.com/us/album/the-marshall-mathers-lp2-deluxe/1440862900", true, 2),
+            ItunesAlbumRef(1440858761L, 111051L, "Eminem", "The Marshall Mathers LP2", "https://music.apple.com/us/album/the-marshall-mathers-lp2/1440858761", true, 3),
+        )
+
+        val rankedLp2 = StaticCoverApi.rankEditionUrls(searchRefsLp2, artistCollections, "Eminem", "The Marshall Mathers LP2")
+        assertEquals(listOf(1711706285L, 1440862963L, 1440819356L), rankedLp2.map { it.collectionId })
+
+        val rankedLp2Deluxe = StaticCoverApi.rankEditionUrls(searchRefsLp2, artistCollections, "Eminem", "The Marshall Mathers LP2 (Deluxe)")
+        assertEquals(1711706285L, rankedLp2Deluxe.first().collectionId)
+
+        val rankedLp1 = StaticCoverApi.rankEditionUrls(emptyList(), artistCollections, "Eminem", "The Marshall Mathers LP")
+        assertEquals(listOf(1815859171L, 1440866782L), rankedLp1.map { it.collectionId })
+
+        val rankedTdoSS = StaticCoverApi.rankEditionUrls(emptyList(), artistCollections, "Eminem", "The Death of Slim Shady (Coup De Grâce)")
+        assertEquals(listOf(1767753621L, 1755022177L), rankedTdoSS.map { it.collectionId })
+    }
 }

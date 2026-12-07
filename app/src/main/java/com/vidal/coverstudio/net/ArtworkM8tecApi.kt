@@ -22,7 +22,7 @@ data class AnimatedArtworkResult(
 }
 
 /**
- * Client for artwork.m8tec.top animated artwork API (`/api/v1/artwork/search`).
+ * Client for artwork.m8tec.top animated artwork API (`/api/v1/artwork/search` and `/api/v1/artwork/url`).
  * Fetches both Square and Tall master playlists so the user can switch variants in the card.
  */
 object ArtworkM8tecApi {
@@ -50,22 +50,6 @@ object ArtworkM8tecApi {
         }
     }.distinct()
 
-    private fun canonicalFallback(
-        artist: String,
-        album: String,
-        tried: List<Pair<String, String>>,
-        isCancelled: () -> Boolean,
-    ): Pair<String, String>? {
-        val cand = runCatching { StaticCoverApi.searchItunes(artist, album, isCancelled) }.getOrNull()
-            ?: return null
-        if (cand.matchScore < 2) return null
-        val canonArt = cand.artist.trim()
-        val canonAlb = cand.title.trim()
-        if (canonArt.isEmpty() || canonAlb.isEmpty()) return null
-        val alreadyTried = tried.any { (a, b) -> a.equals(canonArt, true) && b.equals(canonAlb, true) }
-        return if (alreadyTried) null else (canonArt to canonAlb)
-    }
-
     private sealed class QueryResponse {
         data class Json(val artist: String, val album: String, val json: JSONObject) : QueryResponse()
         data object Empty : QueryResponse()
@@ -80,19 +64,17 @@ object ArtworkM8tecApi {
         data object RateLimited : SearchOutcome<Nothing>()
     }
 
-    private fun querySearchJson(
+    private fun fetchArtworkJson(
+        endpointUrl: String,
         art: String,
         alb: String,
         pace: (() -> Boolean) -> Unit,
         isCancelled: () -> Boolean,
     ): QueryResponse {
         if (isCancelled()) return QueryResponse.Failed
-        if (alb.isEmpty()) return QueryResponse.Empty
-        val encArt = URLEncoder.encode(art, "UTF-8")
-        val encAlb = URLEncoder.encode(alb, "UTF-8")
         val body = try {
             Net.getText(
-                "$BASE/api/v1/artwork/search?artist=$encArt&album=$encAlb",
+                endpointUrl,
                 label = "artwork.m8tec.top",
                 pace = pace,
                 isCancelled = isCancelled,
@@ -106,6 +88,41 @@ object ArtworkM8tecApi {
         return QueryResponse.Json(art, alb, json)
     }
 
+    private fun querySearchJson(
+        art: String,
+        alb: String,
+        pace: (() -> Boolean) -> Unit,
+        isCancelled: () -> Boolean,
+    ): QueryResponse {
+        if (alb.isEmpty()) return QueryResponse.Empty
+        val encArt = URLEncoder.encode(art, "UTF-8")
+        val encAlb = URLEncoder.encode(alb, "UTF-8")
+        return fetchArtworkJson(
+            "$BASE/api/v1/artwork/search?artist=$encArt&album=$encAlb",
+            art,
+            alb,
+            pace,
+            isCancelled,
+        )
+    }
+
+    private fun queryUrlJson(
+        appleMusicUrl: String,
+        art: String,
+        alb: String,
+        pace: (() -> Boolean) -> Unit,
+        isCancelled: () -> Boolean,
+    ): QueryResponse {
+        val encUrl = URLEncoder.encode(appleMusicUrl, "UTF-8")
+        return fetchArtworkJson(
+            "$BASE/api/v1/artwork/url?url=$encUrl",
+            art,
+            alb,
+            pace,
+            isCancelled,
+        )
+    }
+
     private fun <T> forEachSearchHit(
         artist: String,
         album: String,
@@ -115,34 +132,60 @@ object ArtworkM8tecApi {
     ): SearchOutcome<T> {
         val tried = buildAttempts(artist, album)
         var failed = false
-        fun queryPair(art: String, alb: String): Pair<Boolean, T?> =
-            when (val res = querySearchJson(art, alb, pace, isCancelled)) {
+        fun handleResponse(res: QueryResponse): Pair<Boolean, T?> =
+            when (res) {
                 QueryResponse.RateLimited -> true to null
                 QueryResponse.Failed -> { failed = true; false to null }
                 QueryResponse.Empty -> false to null
                 is QueryResponse.Json -> false to handle(res)
             }
         for ((art, alb) in tried) {
-            val (rateLimited, value) = queryPair(art, alb)
+            val (rateLimited, value) = handleResponse(querySearchJson(art, alb, pace, isCancelled))
             if (rateLimited) return SearchOutcome.RateLimited
             if (value != null) return SearchOutcome.Hit(value)
         }
-        // Collab/multi-artist albums tagged under one main artist miss exact cache lookup on artwork.m8tec.top;
-        // resolve Apple Music's canonical artist/album via iTunes Search and retry once on genuine 404 misses
+        // Collab/multi-artist albums and alternate editions (e.g. Expanded Edition) can miss `/search` on
+        // artwork.m8tec.top: retry `/search` with canonical iTunes artist/album once, then probe
+        // ranked Apple Music edition URLs via `/api/v1/artwork/url` on genuine 404 misses.
         if (!failed && !isCancelled()) {
-            val fallback = canonicalFallback(artist, album, tried, isCancelled)
-            if (fallback != null) {
-                val (rateLimited, value) = queryPair(fallback.first, fallback.second)
-                if (rateLimited) return SearchOutcome.RateLimited
-                if (value != null) return SearchOutcome.Hit(value)
+            val searchRefs = runCatching {
+                StaticCoverApi.searchItunesAlbumRefs(artist, album, isCancelled)
+            }.getOrDefault(emptyList())
+            val canonical = searchRefs.firstOrNull()
+            if (canonical != null) {
+                val canonArt = canonical.artist.trim()
+                val canonAlb = canonical.title.trim()
+                val alreadyTried = tried.any { (a, b) -> a.equals(canonArt, true) && b.equals(canonAlb, true) }
+                if (!alreadyTried && canonArt.isNotEmpty() && canonAlb.isNotEmpty()) {
+                    val (rateLimited, value) = handleResponse(querySearchJson(canonArt, canonAlb, pace, isCancelled))
+                    if (rateLimited) return SearchOutcome.RateLimited
+                    if (value != null) return SearchOutcome.Hit(value)
+                }
+            }
+            if (!failed && !isCancelled()) {
+                val artistId = searchRefs.firstNotNullOfOrNull { it.artistId }
+                val artistCollections = if (artistId != null) {
+                    runCatching { StaticCoverApi.lookupArtistAlbums(artistId, isCancelled) }
+                        .getOrDefault(emptyList())
+                } else {
+                    emptyList()
+                }
+                val editionUrls = StaticCoverApi.rankEditionUrls(searchRefs, artistCollections, artist, album)
+                for (ref in editionUrls) {
+                    val url = ref.viewUrl ?: continue
+                    val (rateLimited, value) = handleResponse(queryUrlJson(url, ref.artist, ref.title, pace, isCancelled))
+                    if (rateLimited) return SearchOutcome.RateLimited
+                    if (value != null) return SearchOutcome.Hit(value)
+                    if (failed || isCancelled()) break
+                }
             }
         }
         return if (failed || isCancelled()) SearchOutcome.Failed else SearchOutcome.NotFound
     }
 
     /**
-     * Only asks whether the album has animated artwork: up to two search attempts, plus an iTunes
-     * canonical artist/album fallback on genuine misses, without loading the HLS playlists.
+     * Only asks whether the album has animated artwork: up to two `/search` attempts, plus iTunes
+     * canonical retry and Apple Music edition `/url` fallback on genuine misses, without loading HLS playlists.
      * [pace] runs before each m8tec request.
      */
     fun checkAvailability(
