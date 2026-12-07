@@ -1,6 +1,7 @@
 package com.vidal.coverstudio.model
 
 import android.net.Uri
+import java.util.Locale
 
 /** An album-folder entry discovered via MediaStore, carrying cover status and MediaStore tags. */
 class Track(
@@ -24,11 +25,10 @@ class Track(
     val hasStaticCover: Boolean get() = staticCoverId != null
     val hasAnimatedCover: Boolean get() = animatedCoverId != null
     val hasAnyCover: Boolean get() = hasStaticCover || hasAnimatedCover
-    val hasAnimatedMp4: Boolean get() = animatedCoverName?.endsWith(".mp4", ignoreCase = true) == true
-    val hasAnimatedWebp: Boolean get() = animatedCoverName?.endsWith(".webp", ignoreCase = true) == true
+    val staticCoverFormat: String? get() = normalizeFormat(staticCoverName)
+    val animatedCoverFormat: String? get() = normalizeFormat(animatedCoverName)
 
     val base get() = name.substringBeforeLast('.')
-    val key by lazy { "$tree|$docId" }
 
     data class Media(
         val id: Long,
@@ -108,13 +108,25 @@ class Track(
     companion object {
         private val MARKS = Regex("\\p{M}")
 
+        fun normalizeFormat(fileName: String?): String? {
+            if (fileName.isNullOrBlank()) return null
+            val dot = fileName.lastIndexOf('.')
+            if (dot < 0 || dot == fileName.lastIndex) return null
+            val ext = fileName.substring(dot + 1).trim().lowercase(Locale.ROOT)
+            if (ext.isEmpty()) return null
+            return if (ext == "jpeg") "jpg" else ext
+        }
+
+        fun formatLabel(formatKey: String): String = formatKey.uppercase(Locale.ROOT)
+
         fun norm(s: String): String {
-            for (i in 0 until s.length) {
-                if (s[i].code >= 128) {
-                    return java.text.Normalizer.normalize(s.lowercase(), java.text.Normalizer.Form.NFD).replace(MARKS, "")
+            val lower = s.lowercase(Locale.ROOT)
+            for (i in 0 until lower.length) {
+                if (lower[i].code >= 128) {
+                    return java.text.Normalizer.normalize(lower, java.text.Normalizer.Form.NFD).replace(MARKS, "")
                 }
             }
-            return s.lowercase()
+            return lower
         }
     }
 }

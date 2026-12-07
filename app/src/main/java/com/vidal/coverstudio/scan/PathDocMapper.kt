@@ -30,20 +30,37 @@ object PathDocMapper {
         return if (rest.isEmpty()) base else "$base/$rest"
     }
 
-    fun fsPathToDocId(fsPath: String, extStorageRoot: String, docsRoot: String): String? {
+    fun fsPathToDocId(
+        fsPath: String,
+        extStorageRoot: String,
+        docsRoot: String,
+        preferHome: Boolean = false,
+    ): String? {
         val clean = normalizeRoot(fsPath)
         val ext = normalizeRoot(extStorageRoot)
         val extLower = ext.lowercase(Locale.ROOT)
-        val cleanLower = clean.lowercase(Locale.ROOT)
-        if (cleanLower == extLower) return "primary:"
-        if (cleanLower.startsWith("$extLower/")) {
-            return "primary:" + clean.substring(ext.length + 1)
-        }
         val docs = normalizeRoot(docsRoot)
         val docsLower = docs.lowercase(Locale.ROOT)
-        if (cleanLower == docsLower) return "home:"
-        if (cleanLower.startsWith("$docsLower/")) {
-            return "home:" + clean.substring(docs.length + 1)
+        val cleanLower = clean.lowercase(Locale.ROOT)
+
+        fun matchHome(): String? = when {
+            cleanLower == docsLower -> "home:"
+            cleanLower.startsWith("$docsLower/") -> "home:" + clean.substring(docs.length + 1)
+            else -> null
+        }
+
+        fun matchPrimary(): String? = when {
+            cleanLower == extLower -> "primary:"
+            cleanLower.startsWith("$extLower/") -> "primary:" + clean.substring(ext.length + 1)
+            else -> null
+        }
+
+        if (preferHome) {
+            matchHome()?.let { return it }
+            matchPrimary()?.let { return it }
+        } else {
+            matchPrimary()?.let { return it }
+            matchHome()?.let { return it }
         }
         if (cleanLower.startsWith("/storage/")) {
             val after = clean.substring("/storage/".length)
@@ -68,7 +85,7 @@ object PathDocMapper {
             val rel = if (dirClean.length == p.fsPath.length) "" else dirClean.substring(p.fsPath.length + 1)
             if (rel.isNotEmpty()) {
                 val segments = rel.split('/')
-                if (segments.any { seg -> seg.startsWith(".") || seg.equals("old_lyrics", ignoreCase = true) }) {
+                if (segments.any { seg -> seg.startsWith(".") }) {
                     continue
                 }
             }

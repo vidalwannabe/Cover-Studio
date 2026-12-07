@@ -46,14 +46,12 @@ class AlbumLibrary {
         val children: List<GroupNode>,
     )
 
-    @Volatile var filter: Filter = Filter.ALL
+    @Volatile var parentFilter: Filter? = null
         private set
-    @Volatile var multi: List<Filter> = emptyList()
+    @Volatile var formatFilter: String? = null
         private set
-    /** "None of": the list shows albums that match none of the selected chips, instead of all of them. */
-    @Volatile var noneOf: Boolean = false
+    @Volatile var inverted: Boolean = false
         private set
-    @Volatile private var multiGrouped: List<List<Filter>> = emptyList()
     @Volatile var query: String = ""
         private set
     @Volatile private var normQuery: String = ""
@@ -75,7 +73,7 @@ class AlbumLibrary {
 
     private fun refreshSnapLocked() {
         val effSort = if (groupByArtist && sort == Sort.ARTIST) Sort.ALBUM else sort
-        val isNarrowed = filter.key != Filter.ALL.key || multi.isNotEmpty() || normQuery.isNotEmpty()
+        val isNarrowed = parentFilter != null || formatFilter != null || normQuery.isNotEmpty()
         viewSnap = ViewSnap(effSort, isNarrowed)
     }
 
@@ -129,19 +127,26 @@ class AlbumLibrary {
         true
     }
 
-    fun setFilters(f: Filter, m: List<Filter>): Boolean = synchronized(lock) {
-        if (f.key == filter.key && m.map { it.key } == multi.map { it.key }) return@synchronized false
-        filter = f
-        multi = m
-        if (m.isEmpty()) noneOf = false
-        multiGrouped = if (m.isEmpty()) emptyList() else m.groupBy { it.group }.values.map { it.toList() }
+    fun setParentFilter(f: Filter?): Boolean = synchronized(lock) {
+        if (f?.key == parentFilter?.key && formatFilter == null && !inverted) return@synchronized false
+        parentFilter = f
+        formatFilter = null
+        inverted = false
         refreshSnapLocked()
         true
     }
 
-    fun setNoneOf(v: Boolean): Boolean = synchronized(lock) {
-        if (v == noneOf || (v && multi.isEmpty())) return@synchronized false
-        noneOf = v
+    fun setFormatFilter(fmt: String?): Boolean = synchronized(lock) {
+        if (fmt != null && parentFilter == null) return@synchronized false
+        if (fmt == formatFilter) return@synchronized false
+        formatFilter = fmt
+        refreshSnapLocked()
+        true
+    }
+
+    fun setInverted(v: Boolean): Boolean = synchronized(lock) {
+        if (v == inverted || (v && parentFilter == null)) return@synchronized false
+        inverted = v
         refreshSnapLocked()
         true
     }
@@ -172,68 +177,54 @@ class AlbumLibrary {
         normQuery.isEmpty() || tracks.any { it.searchText.contains(normQuery) }
 
     private fun matchesFilterAlbumLocked(tracks: List<Track>): Boolean {
-        val g = multiGrouped
-        if (g.isEmpty()) return filter.testAlbum(tracks)
-        if (noneOf) return multi.none { it.testAlbum(tracks) }
-        return g.all { group -> group.any { it.testAlbum(tracks) } }
+        val p = parentFilter ?: return true
+        val fmt = formatFilter
+        val baseMatch = p.testAlbum(tracks) && (fmt == null || p.matchesFormat(tracks, fmt))
+        return if (inverted) !baseMatch else baseMatch
     }
 
     private fun matchesAlbumLocked(tracks: List<Track>): Boolean =
         matchesQueryAlbumLocked(tracks) && matchesFilterAlbumLocked(tracks)
 
-    fun counts(all: List<Track>, filters: List<Filter>): IntArray = synchronized(lock) {
-        countsLocked(all, filters)
+    fun counts(all: List<Track>, parents: List<Filter> = Filter.PARENTS): FilterCounts = synchronized(lock) {
+        countsLocked(all, parents)
     }
 
     /**
-     * Album count per chip. With chips selected, each stackable chip counts the albums the list
-     * would show if it were added, so the numbers follow the selection; All, Any cover and
-     * Missing replace the selection and keep counting the whole library. In "None of" mode a
-     * chip counts the albums left if it were excluded too.
+     * Computes album counts for the 5 parent chips (against the query-filtered library) and the
+     * format sub-chips for the currently selected [parentFilter], if any.
      */
-    private fun countsLocked(all: List<Track>, filters: List<Filter>): IntArray {
-        val out = IntArray(filters.size)
+    private fun countsLocked(all: List<Track>, parents: List<Filter>): FilterCounts {
+        val parentCounts = IntArray(parents.size)
         val byAlbum = all.groupBy { it.albumKey }
         val hasQuery = normQuery.isNotEmpty()
-        val groups = multiGrouped
-        val groupKeys = groups.map { it.first().group }
-        val groupIndex = groupKeys.withIndex().associate { it.value to it.index }
-        val passes = BooleanArray(groups.size)
-        val none = noneOf && groups.isNotEmpty()
-        val chosen = multi
+        val selectedParent = parentFilter
+        val isInverted = inverted
+        var queryTotal = 0
+        val formatMap = LinkedHashMap<String, Int>()
         for (tracks in byAlbum.values) {
             if (hasQuery && !matchesQueryAlbumLocked(tracks)) continue
-            if (none) {
-                val left = chosen.none { it.testAlbum(tracks) }
-                for (i in filters.indices) {
-                    val f = filters[i]
-                    val match = if (f.exclusive) f.testAlbum(tracks) else left && !f.testAlbum(tracks)
-                    if (match) out[i]++
-                }
-                continue
+            queryTotal++
+            for (i in parents.indices) {
+                if (parents[i].testAlbum(tracks)) parentCounts[i]++
             }
-            var failed = 0
-            var failedAt = -1
-            for (g in groups.indices) {
-                passes[g] = groups[g].any { it.testAlbum(tracks) }
-                if (!passes[g]) { failed++; failedAt = g }
-            }
-            for (i in filters.indices) {
-                val f = filters[i]
-                val match = if (f.exclusive || groups.isEmpty()) {
-                    f.testAlbum(tracks)
-                } else {
-                    val own = groupIndex[f.group]
-                    when {
-                        // Adding f widens its own group: only the other groups must pass
-                        own != null -> (failed == 0 || (failed == 1 && failedAt == own)) && (passes[own] || f.testAlbum(tracks))
-                        else -> failed == 0 && f.testAlbum(tracks)
-                    }
+            if (selectedParent != null && selectedParent.testAlbum(tracks)) {
+                for (fmt in selectedParent.formatsOf(tracks)) {
+                    formatMap[fmt] = (formatMap[fmt] ?: 0) + 1
                 }
-                if (match) out[i]++
             }
         }
-        return out
+        val activeFmt = formatFilter
+        if (selectedParent != null && activeFmt != null && activeFmt !in formatMap) {
+            formatMap[activeFmt] = 0
+        }
+        val formatChips = formatMap.entries
+            .sortedWith(compareBy<Map.Entry<String, Int>> { Filter.formatSortKey(it.key) }.thenBy { it.key })
+            .map { (fmt, count) ->
+                val shownCount = if (isInverted) queryTotal - count else count
+                FormatChip(key = fmt, label = Track.formatLabel(fmt), count = shownCount)
+            }
+        return FilterCounts(parentCounts = parentCounts, formatChips = formatChips)
     }
 
     fun artistOf(t: Track) = t.artistName.ifEmpty { "Unknown artist" }
@@ -305,8 +296,8 @@ class AlbumLibrary {
 
     fun buildTree(all: List<Track>): List<GroupNode> = synchronized(lock) { buildTreeLocked(all) }
 
-    fun buildTreeAndCounts(all: List<Track>, filters: List<Filter>): Pair<List<GroupNode>, IntArray> = synchronized(lock) {
-        buildTreeLocked(all) to countsLocked(all, filters)
+    fun buildTreeAndCounts(all: List<Track>, parents: List<Filter> = Filter.PARENTS): Pair<List<GroupNode>, FilterCounts> = synchronized(lock) {
+        buildTreeLocked(all) to countsLocked(all, parents)
     }
 
     private fun buildTreeLocked(all: List<Track>): List<GroupNode> {
@@ -354,6 +345,20 @@ class AlbumLibrary {
         return if (hasQuery) out.sortedBy { it.first }.map { it.second } else out.map { it.second }
     }
 
+    /** Returns albums in [all] ordered by the library's current sort (and artist grouping), optionally filtered to [keys]. */
+    fun sortedAlbums(all: List<Track>, keys: Set<String>? = null): List<AlbumItem> = synchronized(lock) {
+        regroup(all)
+        val entries: List<Map.Entry<String, List<Track>>> = if (groupByArtist) {
+            artistGroups.flatMap { (_, albumsInside) -> albumsInside }
+        } else {
+            albumGroups
+        }
+        val filtered = if (keys == null) entries else entries.filter { it.key in keys }
+        filtered.map { (key, tracks) ->
+            toAlbumItem(Row.Group(key, tracks, 0, artist = false, parent = null, shown = tracks, open = false))
+        }
+    }
+
     private fun albumRanked(albums: List<Map.Entry<String, List<Track>>>) =
         if (normQuery.isEmpty()) albums else albums.sortedBy { if (it.value.first().albumSort.contains(normQuery)) 0 else 1 }
 
@@ -363,6 +368,18 @@ class AlbumLibrary {
             all.groupBy { it.albumKey }.map { (key, tracks) ->
                 toAlbumItem(Row.Group(key, tracks, 0, artist = false, parent = null, shown = tracks, open = false))
             }
+
+        /** Every album of [all] sorted according to [sort], [ascending], and [groupByArtist]. */
+        fun allAlbumsSorted(
+            all: List<Track>,
+            sort: Sort,
+            ascending: Boolean,
+            groupByArtist: Boolean = false,
+            keys: Set<String>? = null,
+        ): List<AlbumItem> = AlbumLibrary().apply {
+            setSort(sort, ascending)
+            syncGroupByArtist(groupByArtist)
+        }.sortedAlbums(all, keys)
 
         fun visibleAlbums(tree: List<GroupNode>): List<AlbumItem> {
             val out = ArrayList<AlbumItem>(tree.size)
@@ -404,52 +421,72 @@ class AlbumLibrary {
     }
 }
 
+enum class FormatScope { NONE, ANIMATED, STATIC, BOTH }
+
+data class FormatChip(val key: String, val label: String, val count: Int)
+
+class FilterCounts(val parentCounts: IntArray, val formatChips: List<FormatChip>)
+
 /**
- * A chip of the library list. Chips stack: an album must match every selected chip, so
- * Animated + Static lists only albums with both. Chips that share a [group] (the music
- * folders) are alternatives, and an album matches when it is in any of them.
+ * A top-level chip of the library list. Clicking a parent chip filters the list to that category
+ * and reveals the cover file format chips available in that category on the row below.
  */
 class Filter(
     val key: String,
     val label: String,
-    val hideEmpty: Boolean = false,
-    val group: String = key,
+    val formatScope: FormatScope = FormatScope.NONE,
     val testAlbum: (List<Track>) -> Boolean,
 ) {
-    val exclusive get() = key == "all" || key == "with" || key == "missing"
+    fun formatsOf(tracks: List<Track>): Set<String> = when (formatScope) {
+        FormatScope.NONE -> emptySet()
+        FormatScope.ANIMATED -> tracks.mapNotNullTo(LinkedHashSet()) { it.animatedCoverFormat }
+        FormatScope.STATIC -> tracks.mapNotNullTo(LinkedHashSet()) { it.staticCoverFormat }
+        FormatScope.BOTH -> buildSet {
+            for (t in tracks) {
+                t.animatedCoverFormat?.let(::add)
+                t.staticCoverFormat?.let(::add)
+            }
+        }
+    }
+
+    fun matchesFormat(tracks: List<Track>, formatKey: String): Boolean = when (formatScope) {
+        FormatScope.NONE -> false
+        FormatScope.ANIMATED -> tracks.any { it.animatedCoverFormat == formatKey }
+        FormatScope.STATIC -> tracks.any { it.staticCoverFormat == formatKey }
+        FormatScope.BOTH -> tracks.any { it.animatedCoverFormat == formatKey || it.staticCoverFormat == formatKey }
+    }
 
     companion object {
-        val ALL = Filter("all", "All") { true }
-        val WITH_COVER = Filter("with", "Any cover", hideEmpty = true) { tracks -> tracks.any { it.hasAnyCover } }
-        val MISSING = Filter("missing", "Missing", hideEmpty = true) { tracks -> tracks.none { it.hasAnyCover } }
-        val ANIMATED = Filter("animated", "Animated", hideEmpty = true) { tracks -> tracks.any { it.hasAnimatedCover } }
-        val STATIC = Filter("static", "Static", hideEmpty = true) { tracks -> tracks.any { it.hasStaticCover } }
-        val MP4 = Filter("mp4", "MP4", hideEmpty = true) { tracks -> tracks.any { it.hasAnimatedMp4 } }
-        val WEBP = Filter("webp", "WebP", hideEmpty = true) { tracks -> tracks.any { it.hasAnimatedWebp } }
-
         // Animated artwork availability from artwork.m8tec.top, as the album row pills show it.
-        // Albums with an animated cover already saved count as known, so they're in none of these.
+        // Albums with animated artwork already saved count as known, so they're not in Animated available.
         private fun animStatus(tracks: List<Track>): Boolean? {
             val t = tracks.firstOrNull() ?: return null
             return AnimatedAvailability.statusOf(t.artistName, t.albumName)
         }
-        val AVAILABLE = Filter("available", "Available", hideEmpty = true) { tracks ->
+
+        val BOTH = Filter("both", "Both", FormatScope.BOTH) { tracks ->
+            tracks.any { it.hasAnyCover }
+        }
+        val ANIMATED = Filter("animated", "Animated", FormatScope.ANIMATED) { tracks ->
+            tracks.any { it.hasAnimatedCover }
+        }
+        val ANIMATED_AVAILABLE = Filter("available", "Animated available", FormatScope.STATIC) { tracks ->
             tracks.none { it.hasAnimatedCover } && animStatus(tracks) == true
         }
-        val NO_ANIMATED = Filter("noanim", "Animated unavailable", hideEmpty = true) { tracks ->
-            tracks.none { it.hasAnimatedCover } && animStatus(tracks) == false
-        }
-        val UNCHECKED = Filter("unchecked", "Unchecked", hideEmpty = true) { tracks ->
-            tracks.none { it.hasAnimatedCover } && animStatus(tracks) == null
+        val STATIC = Filter("static", "Static", FormatScope.STATIC) { tracks ->
+            tracks.any { it.hasStaticCover }
         }
 
-        val FIXED = listOf(ALL, MISSING, UNCHECKED, ANIMATED, STATIC, MP4, WEBP, AVAILABLE, NO_ANIMATED)
+        val PARENTS = listOf(BOTH, ANIMATED, ANIMATED_AVAILABLE, STATIC)
 
         /** Keys of the chips that depend on [AnimatedAvailability], refreshed when it changes. */
-        val AVAILABILITY_KEYS = setOf(AVAILABLE.key, NO_ANIMATED.key, UNCHECKED.key)
+        val AVAILABILITY_KEYS = setOf(ANIMATED_AVAILABLE.key)
 
-        fun folder(f: MusicFolder) = Filter("folder:" + f.docId, f.name, hideEmpty = true, group = "folder") { tracks ->
-            tracks.any { it.root == f.docId }
+        private val FORMAT_ORDER = listOf("mp4", "webp", "jpg", "png")
+
+        fun formatSortKey(formatKey: String): Int {
+            val idx = FORMAT_ORDER.indexOf(formatKey)
+            return if (idx >= 0) idx else FORMAT_ORDER.size
         }
     }
 }

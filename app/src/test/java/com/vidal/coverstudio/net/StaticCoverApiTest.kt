@@ -53,4 +53,16 @@ class StaticCoverApiTest {
         assertEquals(all.first(), StaticCoverApi.parseItunesResponse(itunesJson, "Linkin Park", "Living Things"))
         assertEquals(true, all[0].matchScore >= all[1].matchScore)
     }
+
+    @Test
+    fun itunesResolvesCollabCanonicalArtistForAnimatedFallback() {
+        val json = """
+            {"resultCount":1,"results":[{"wrapperType":"collection","artistName":"PARTYNEXTDOOR & Drake","collectionName":"${'$'}ome ${'$'}exy ${'$'}ongs 4 U","artworkUrl100":"https://is1-ssl.mzstatic.com/image/thumb/x/100x100bb.jpg"}]}
+        """.trimIndent()
+        val cand = StaticCoverApi.parseItunesResponse(json, "PARTYNEXTDOOR", "\$ome \$exy \$ongs 4 U")
+        assertNotNull(cand)
+        assertEquals("PARTYNEXTDOOR & Drake", cand!!.artist)
+        assertEquals("\$ome \$exy \$ongs 4 U", cand.title)
+        assertEquals(true, cand.matchScore >= 2)
+    }
 }

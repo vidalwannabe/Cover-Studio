@@ -1,23 +1,24 @@
 package com.vidal.coverstudio.ui.settings
 
-import android.content.Intent
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.view.MotionEvent
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -43,7 +44,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
@@ -54,30 +54,25 @@ import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.ListItemColors
 import androidx.compose.material3.ListItemShapes
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedListItem
-import androidx.compose.material3.SelectableDropdownMenuItem
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.runtime.collectAsState
-import android.widget.Toast
-import com.vidal.coverstudio.cover.AnimatedAvailability
-import com.vidal.coverstudio.cover.AvailabilityChecker
-import com.vidal.coverstudio.model.AlbumLibrary
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -94,14 +89,20 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.vidal.coverstudio.R
+import com.vidal.coverstudio.cover.AnimatedAvailability
+import com.vidal.coverstudio.cover.AvailabilityChecker
+import com.vidal.coverstudio.cover.CoverDownloadManager
+import com.vidal.coverstudio.model.AlbumLibrary
 import com.vidal.coverstudio.model.MusicFolder
 import com.vidal.coverstudio.net.AnimatedFormat
-import com.vidal.coverstudio.net.BatchOptionsPref
 import com.vidal.coverstudio.net.AnimatedQualityPref
 import com.vidal.coverstudio.net.StaticFormat
 import com.vidal.coverstudio.net.StaticQuality
+import com.vidal.coverstudio.scan.MediaPermissions
 import com.vidal.coverstudio.scan.ScanJob
 import com.vidal.coverstudio.ui.NavDeadZone
+import com.vidal.coverstudio.ui.components.AppDropdownMenu
+import com.vidal.coverstudio.ui.theme.AppMotion
 import com.vidal.coverstudio.ui.theme.AppTheme
 import com.vidal.coverstudio.ui.theme.Appearance
 import com.vidal.coverstudio.ui.theme.LocalAppFonts
@@ -111,6 +112,7 @@ import com.vidal.coverstudio.ui.theme.groupItemColors
 import com.vidal.coverstudio.ui.theme.groupItemShapes
 import com.vidal.coverstudio.ui.theme.plural
 import com.vidal.coverstudio.ui.theme.prepareWindow
+import com.vidal.coverstudio.util.AppPrefs
 import java.text.NumberFormat
 import java.util.Locale
 
@@ -119,27 +121,23 @@ class SettingsActivity : ComponentActivity() {
 
     private val deadZone = NavDeadZone(this)
     override fun dispatchTouchEvent(e: MotionEvent): Boolean = !deadZone.swallow(e) && super.dispatchTouchEvent(e)
-    private val prefs by lazy { getSharedPreferences("app", MODE_PRIVATE) }
+    private val prefs by lazy { getSharedPreferences(AppPrefs.PREFS_NAME, MODE_PRIVATE) }
     private val nf: NumberFormat = NumberFormat.getIntegerInstance(Locale.US)
 
     // Appearance & behavior
     private var theme by mutableStateOf("system")
     private var dynamic by mutableStateOf(false)
     private var black by mutableStateOf(false)
-    private var autoScroll by mutableStateOf(true)
 
     // Library
     private var folders by mutableStateOf<List<MusicFolder>>(emptyList())
     private var foldersExpanded by mutableStateOf(false)
     private var groupByArtist by mutableStateOf(false)
 
-    // Downloads — Preferences
-    private var batchOptions by mutableStateOf(BatchOptionsPref.ASK.key)
-
     // Downloads — Animated
     private var animEnabled by mutableStateOf(true)
-    private var animTall by mutableStateOf(false)
-    private var animQuality by mutableStateOf("1080h")
+    private var animTall by mutableStateOf(true)
+    private var animQuality by mutableStateOf(AnimatedQualityPref.Q2160_HEVC.key)
     private var animFormat by mutableStateOf("mp4")
     private var animCheckAfterScan by mutableStateOf(false)
 
@@ -149,7 +147,6 @@ class SettingsActivity : ComponentActivity() {
     private var srcCaa by mutableStateOf(true)
     private var staticQuality by mutableStateOf("original")
     private var staticFormat by mutableStateOf("png")
-    private var staticPickOnGo by mutableStateOf(false)
 
     private enum class SettingsPage { ROOT, APPEARANCE, LIBRARY, DOWNLOADS, ABOUT }
     private var page by mutableStateOf(SettingsPage.ROOT)
@@ -160,6 +157,38 @@ class SettingsActivity : ComponentActivity() {
         val added = MusicFolder.fromTreeResult(contentResolver, uri, r.data?.flags ?: 0)
         folders = MusicFolder.normalize(folders + added)
         commit()
+    }
+
+    private val notificationsPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
+
+    private val mediaPermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ ->
+        prefs.edit().putBoolean(AppPrefs.MEDIA_PERM_ASKED, true).apply()
+        if (MediaPermissions.hasAudio(this) && folders.isNotEmpty()) {
+            ScanJob.needsRescan = false
+            ScanJob.request(this)
+        } else if (!MediaPermissions.hasAudio(this)) {
+            Toast.makeText(this, "Media permission is needed to list albums via MediaStore.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun startLibraryScan() {
+        if (folders.isEmpty()) return
+        if (CoverDownloadManager.isBusy()) {
+            Toast.makeText(this, "Wait until the cover download finishes.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!MediaPermissions.hasAudio(this)) {
+            mediaPermissions.launch(MediaPermissions.allScanPermissions())
+            return
+        }
+        ScanJob.needsRescan = false
+        ScanJob.request(this)
+    }
+
+    private fun requestNotificationsIfNeeded() {
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            notificationsPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -174,24 +203,21 @@ class SettingsActivity : ComponentActivity() {
         theme = look.theme
         dynamic = look.dynamic
         black = look.black
-        autoScroll = prefs.getBoolean("autoScroll", true)
 
         folders = MusicFolder.load(prefs)
-        groupByArtist = prefs.getBoolean("groupByArtist", false)
+        groupByArtist = AppPrefs.groupByArtist(prefs)
 
-        batchOptions = BatchOptionsPref.of(prefs.getString(BatchOptionsPref.KEY, null)).key
-        animEnabled = prefs.getBoolean("anim_enabled", true)
-        animTall = prefs.getBoolean("anim_tall", false)
-        animQuality = prefs.getString("anim_quality", "1080h") ?: "1080h"
-        animFormat = prefs.getString("anim_format", "mp4") ?: "mp4"
-        animCheckAfterScan = prefs.getBoolean(AvailabilityChecker.PREF_CHECK_AFTER_SCAN, false)
+        animEnabled = AppPrefs.animEnabled(prefs)
+        animTall = AppPrefs.animTall(prefs)
+        animQuality = AppPrefs.animQuality(prefs).key
+        animFormat = AppPrefs.animFormat(prefs).key
+        animCheckAfterScan = AppPrefs.animCheckAfterScan(prefs)
 
-        srcItunes = prefs.getBoolean("src_itunes", true)
-        srcDeezer = prefs.getBoolean("src_deezer", true)
-        srcCaa = prefs.getBoolean("src_caa", true)
-        staticQuality = prefs.getString("static_quality", "original") ?: "original"
-        staticFormat = prefs.getString("static_format", "png") ?: "png"
-        staticPickOnGo = prefs.getBoolean("static_pick_on_go", false)
+        srcItunes = prefs.getBoolean(AppPrefs.SRC_ITUNES, true)
+        srcDeezer = prefs.getBoolean(AppPrefs.SRC_DEEZER, true)
+        srcCaa = prefs.getBoolean(AppPrefs.SRC_CAA, true)
+        staticQuality = AppPrefs.staticQuality(prefs).key
+        staticFormat = AppPrefs.staticFormat(prefs).key
 
         setContent {
             AppTheme(Appearance(theme, dynamic, black)) { Screen() }
@@ -214,23 +240,20 @@ class SettingsActivity : ComponentActivity() {
             ScanJob.needsRescan = true
         }
         prefs.edit()
-            .putString(Appearance.THEME, theme)
-            .putBoolean("dynamic", dynamic)
-            .putBoolean("black", black)
-            .putBoolean("autoScroll", autoScroll)
-            .putBoolean("groupByArtist", groupByArtist)
-            .putString(BatchOptionsPref.KEY, batchOptions)
-            .putBoolean("anim_enabled", animEnabled)
-            .putBoolean("anim_tall", animTall)
-            .putString("anim_quality", animQuality)
-            .putString("anim_format", animFormat)
-            .putBoolean(AvailabilityChecker.PREF_CHECK_AFTER_SCAN, animCheckAfterScan)
-            .putBoolean("src_itunes", srcItunes)
-            .putBoolean("src_deezer", srcDeezer)
-            .putBoolean("src_caa", srcCaa)
-            .putString("static_quality", staticQuality)
-            .putString("static_format", staticFormat)
-            .putBoolean("static_pick_on_go", staticPickOnGo)
+            .putString(AppPrefs.THEME, theme)
+            .putBoolean(AppPrefs.DYNAMIC, dynamic)
+            .putBoolean(AppPrefs.BLACK, black)
+            .putBoolean(AppPrefs.GROUP_BY_ARTIST, groupByArtist)
+            .putBoolean(AppPrefs.ANIM_ENABLED, animEnabled)
+            .putBoolean(AppPrefs.ANIM_TALL, animTall)
+            .putString(AppPrefs.ANIM_QUALITY, animQuality)
+            .putString(AppPrefs.ANIM_FORMAT, animFormat)
+            .putBoolean(AppPrefs.ANIM_CHECK_AFTER_SCAN, animCheckAfterScan)
+            .putBoolean(AppPrefs.SRC_ITUNES, srcItunes)
+            .putBoolean(AppPrefs.SRC_DEEZER, srcDeezer)
+            .putBoolean(AppPrefs.SRC_CAA, srcCaa)
+            .putString(AppPrefs.STATIC_QUALITY, staticQuality)
+            .putString(AppPrefs.STATIC_FORMAT, staticFormat)
             .apply()
     }
 
@@ -267,7 +290,7 @@ class SettingsActivity : ComponentActivity() {
         val twoLineTitle = '\n' in pageTitle
         val barHeight by animateDpAsState(
             if (twoLineTitle) 104.dp else TopAppBarDefaults.TopAppBarExpandedHeight,
-            spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium),
+            AppMotion.SpatialDp,
             label = "settings bar height",
         )
         Scaffold(
@@ -275,17 +298,23 @@ class SettingsActivity : ComponentActivity() {
             topBar = {
                 TopAppBar(
                     title = {
-                        Text(
-                            pageTitle,
-                            style = MaterialTheme.typography.headlineLargeEmphasized.copy(
-                                fontFamily = LocalAppFonts.current.display,
-                                fontSize = 30.sp,
-                                lineHeight = 34.sp,
-                                letterSpacing = (-0.01).em,
-                            ),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        AnimatedContent(
+                            targetState = pageTitle,
+                            transitionSpec = { (fadeIn(tween(150)) togetherWith fadeOut(tween(100))).using(null) },
+                            label = "settings title",
+                        ) { t ->
+                            Text(
+                                t,
+                                style = MaterialTheme.typography.headlineLargeEmphasized.copy(
+                                    fontFamily = LocalAppFonts.current.display,
+                                    fontSize = 30.sp,
+                                    lineHeight = 34.sp,
+                                    letterSpacing = (-0.01).em,
+                                ),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     },
                     expandedHeight = barHeight,
                     navigationIcon = {
@@ -305,7 +334,7 @@ class SettingsActivity : ComponentActivity() {
                 targetState = page,
                 transitionSpec = {
                     val back = targetState == SettingsPage.ROOT
-                    val slideSpec = spring<androidx.compose.ui.unit.IntOffset>(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)
+                    val slideSpec = AppMotion.SpatialIntOffset
                     val enter = slideInHorizontally(slideSpec) { w -> if (back) -w / 4 else w / 3 } + fadeIn(tween(180))
                     val exit = slideOutHorizontally(slideSpec) { w -> if (back) w / 3 else -w / 4 } + fadeOut(tween(130))
                     enter togetherWith exit
@@ -337,7 +366,7 @@ class SettingsActivity : ComponentActivity() {
         val librarySummary = if (folders.isEmpty()) "No folders yet" else nf.plural(folders.size, "folder", "folders")
         Spacer(Modifier.height(8.dp))
         Group {
-            item { CategoryRow("Appearance and behavior", "Theme, colors, scrolling", R.drawable.ic_palette, it) { page = SettingsPage.APPEARANCE } }
+            item { CategoryRow("Appearance and behavior", "Theme, colors", R.drawable.ic_palette, it) { page = SettingsPage.APPEARANCE } }
             item { CategoryRow("Library", librarySummary, R.drawable.ic_folder, it) { page = SettingsPage.LIBRARY } }
             item { CategoryRow("Downloads", "Animated & static sources, quality, format", R.drawable.ic_download, it) { page = SettingsPage.DOWNLOADS } }
             item { CategoryRow("About", "Version $version", R.drawable.ic_info, it) { page = SettingsPage.ABOUT } }
@@ -359,45 +388,100 @@ class SettingsActivity : ComponentActivity() {
             }
             item { SwitchRow("Pure black", black, it, AnnotatedString("Black background in dark mode, for AMOLED screens.")) { v -> black = v; commit() } }
         }
-
-        Header("Behavior")
-        Group {
-            item {
-                SwitchRow("Auto scroll", autoScroll, it, AnnotatedString("Scroll the expanded artist to the top of the list.")) { v ->
-                    autoScroll = v; commit()
-                }
-            }
-        }
     }
 
     @Composable
     private fun LibraryPage() {
         Header("Music folders")
-        FoldersCard()
+        Group {
+            item { FoldersCard(it) }
+        }
+
+        Header("List")
+        Group {
+            item { ScanLibraryRow(it) }
+            item {
+                SwitchRow(
+                    "Group by artists",
+                    groupByArtist,
+                    it,
+                    AnnotatedString("Use MediaStore to compose the home page lists by artist > album."),
+                ) { v -> groupByArtist = v; commit() }
+            }
+        }
     }
 
     @Composable
-    private fun DownloadsPage() {
-        Header("Preferences")
-        Group {
-            item {
-                val entries = BatchOptionsPref.entries
-                ChoiceRow(
-                    "Floating card options",
-                    "With User preferences, the download floating card uses the settings below and doesn't show options.",
-                    entries.map { e -> e.label },
-                    entries.indexOf(BatchOptionsPref.of(batchOptions)),
-                    it,
-                ) { i ->
-                    batchOptions = entries[i].key; commit()
+    private fun ScanLibraryRow(shapes: ListItemShapes) {
+        val colors = MaterialTheme.colorScheme
+        val motion = MaterialTheme.motionScheme
+        val scanState by ScanJob.state.collectAsState()
+        val scanning = scanState.running
+        val hasFolders = folders.isNotEmpty()
+        val hasTracks = remember(scanState.done?.id, scanning) { ScanJob.tracksSnapshot().isNotEmpty() }
+
+        val spinAngle = remember { Animatable(0f) }
+        LaunchedEffect(scanning) {
+            if (scanning) {
+                while (true) {
+                    spinAngle.animateTo(spinAngle.value + 360f, tween(1000, easing = LinearEasing))
+                }
+            } else {
+                val rem = spinAngle.value % 360f
+                if (rem > 0.5f) {
+                    spinAngle.animateTo(spinAngle.value + (360f - rem), motion.defaultSpatialSpec())
+                } else if (rem != 0f) {
+                    spinAngle.snapTo(0f)
                 }
             }
         }
 
+        val title = when {
+            scanning -> "Scanning library…"
+            hasTracks -> "Rescan library"
+            else -> "Scan library"
+        }
+        val subtitle = when {
+            !hasFolders -> "Add a music folder first to scan your library."
+            scanning && scanState.found >= 0 -> "${nf.plural(scanState.found, "song", "songs")} found so far…"
+            scanning -> "Querying MediaStore…"
+            else -> "Scan your music folders for new or updated albums and covers."
+        }
+        val enabled = hasFolders && !scanning
+
+        SegmentedListItem(
+            onClick = { startLibraryScan() },
+            enabled = enabled,
+            shapes = shapes,
+            colors = rowColors,
+            contentPadding = PaddingValues(start = 20.dp, top = 14.dp, end = 16.dp, bottom = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            supportingContent = { Text(subtitle, style = subtitleStyle, color = colors.onSurfaceVariant) },
+            trailingContent = {
+                Icon(
+                    painterResource(R.drawable.ic_refresh),
+                    contentDescription = null,
+                    tint = if (enabled || scanning) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.5f),
+                    modifier = Modifier.size(22.dp).graphicsLayer { rotationZ = spinAngle.value },
+                )
+            },
+        ) {
+            Text(
+                title,
+                style = titleStyle,
+                color = if (enabled || scanning) colors.onSurface else colors.onSurface.copy(alpha = 0.6f),
+            )
+        }
+    }
+
+    @Composable
+    private fun DownloadsPage() {
+        val availVersion by AnimatedAvailability.version.collectAsState()
+        val check by AvailabilityChecker.state.collectAsState()
         Header("Animated artwork")
         Group {
             item {
-                SwitchRow("artwork.m8tec.top", animEnabled, it, AnnotatedString("Fetch Apple Music animated covers via artwork.m8tec.top.")) { v ->
+                SwitchRow("artwork.m8tec.top", animEnabled, it, AnnotatedString("Fetch Apple Music animated artwork via artwork.m8tec.top.")) { v ->
                     animEnabled = v; commit()
                 }
             }
@@ -420,38 +504,6 @@ class SettingsActivity : ComponentActivity() {
                 }
             }
             item {
-                // Albums from the last scan; the check runs in the background and shows its
-                // progress in the floating card on the main screen
-                val availVersion by AnimatedAvailability.version.collectAsState()
-                val check by AvailabilityChecker.state.collectAsState()
-                val unchecked = remember(availVersion, check.running) {
-                    AvailabilityChecker.uncheckedOf(AlbumLibrary.allAlbums(ScanJob.tracksSnapshot())).size
-                }
-                val neverChecked = remember(availVersion) { AnimatedAvailability.checkedCount == 0 }
-                ActionRow(
-                    if (check.running) "Stop checking" else "Check availability for every album",
-                    when {
-                        check.running -> "Checked ${check.done} of ${check.total}. Progress also shows on the main screen."
-                        unchecked == 0 -> "Every album has been checked."
-                        neverChecked -> AvailabilityChecker.INTRO
-                        else -> "${nf.plural(unchecked, "album hasn't", "albums haven't")} been checked if they have animated artwork available yet. Up to 3 checks a second, in the background."
-                    },
-                    enabled = animEnabled && (check.running || unchecked > 0),
-                    shapes = it,
-                    icon = if (check.running) R.drawable.ic_stop else R.drawable.ic_search,
-                    destructive = false,
-                ) {
-                    if (check.running) {
-                        AvailabilityChecker.stop()
-                    } else {
-                        val n = AvailabilityChecker.start(AlbumLibrary.allAlbums(ScanJob.tracksSnapshot()))
-                        val msg = if (n > 0) "Checking ${nf.plural(n, "album", "albums")} for animated artwork"
-                        else "Can't check now. Wait until the current download finishes."
-                        Toast.makeText(this@SettingsActivity, msg, Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }
-            item {
                 SwitchRow(
                     "Check new albums after scan",
                     animCheckAfterScan,
@@ -461,13 +513,60 @@ class SettingsActivity : ComponentActivity() {
                 ) { v -> animCheckAfterScan = v; commit() }
             }
             item {
-                val availVersion by AnimatedAvailability.version.collectAsState()
+                // Albums from the last scan; the check runs in the background and shows its
+                // progress in the floating card on the main screen
+                val unchecked = remember(availVersion, check.running) {
+                    AvailabilityChecker.uncheckedOf(AlbumLibrary.allAlbums(ScanJob.tracksSnapshot())).size
+                }
+                val neverChecked = remember(availVersion) { AnimatedAvailability.checkedCount == 0 }
+                val canStop = check.running && !check.revealMode
+                ActionRow(
+                    when {
+                        check.running && check.revealMode -> "Checking availability…"
+                        check.running -> "Stop checking"
+                        else -> "Check availability for every album"
+                    },
+                    when {
+                        check.running -> "Checked ${check.done} of ${check.total}. Progress also shows on the main screen."
+                        unchecked == 0 -> "Every album has been checked."
+                        neverChecked -> AvailabilityChecker.INTRO
+                        else -> "${nf.plural(unchecked, "album hasn't", "albums haven't")} been checked if they have animated artwork available yet. Up to 3 checks a second, in the background."
+                    },
+                    enabled = animEnabled && (canStop || (!check.running && unchecked > 0)),
+                    shapes = it,
+                    icon = if (canStop) R.drawable.ic_stop else R.drawable.ic_search,
+                    destructive = false,
+                ) {
+                    if (canStop) {
+                        AvailabilityChecker.stop()
+                    } else if (!check.running) {
+                        requestNotificationsIfNeeded()
+                        val sort = AppPrefs.sort(prefs)
+                        val asc = AppPrefs.sortAsc(prefs, sort)
+                        val sortedAlbums = AlbumLibrary.allAlbumsSorted(ScanJob.tracksSnapshot(), sort, asc, groupByArtist)
+                        val revealMode = !prefs.getBoolean(AvailabilityChecker.PREF_INTRO_DONE, false)
+                        val msg = when (val res = AvailabilityChecker.start(this@SettingsActivity, sortedAlbums, revealMode = revealMode)) {
+                            is AvailabilityChecker.StartResult.Started ->
+                                "Checking ${nf.plural(res.count, "album", "albums")} for animated artwork"
+                            AvailabilityChecker.StartResult.Busy ->
+                                "Can't check now. Wait until the current download finishes."
+                            AvailabilityChecker.StartResult.NothingToCheck ->
+                                "Every album has already been checked."
+                        }
+                        Toast.makeText(this@SettingsActivity, msg, Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            item {
                 val n = remember(availVersion) { AnimatedAvailability.checkedCount }
                 ActionRow(
                     "Erase artwork availability cache",
-                    if (n == 0) "No albums have been checked for animated artwork."
-                    else "${nf.plural(n, "album has", "albums have")} been checked for animated artwork. Erasing lets the app check them again.",
-                    enabled = n > 0,
+                    when {
+                        check.running -> "Wait until the availability check finishes."
+                        n == 0 -> "No albums have been checked for animated artwork."
+                        else -> "${nf.plural(n, "album has", "albums have")} been checked for animated artwork. Erasing lets the app check them again."
+                    },
+                    enabled = n > 0 && !check.running,
                     shapes = it,
                 ) {
                     AnimatedAvailability.clear()
@@ -492,14 +591,6 @@ class SettingsActivity : ComponentActivity() {
                 ChoiceRow("Default format", null, entries.map { e -> e.label }, entries.indexOf(StaticFormat.of(staticFormat)), it) { i ->
                     staticFormat = entries[i].key; commit()
                 }
-            }
-            item {
-                SwitchRow(
-                    "Pick up on the go",
-                    staticPickOnGo,
-                    it,
-                    AnnotatedString("Adds a button next to download static cover. Tap it to choose which cover will be downloaded instead of downloading the first match."),
-                ) { v -> staticPickOnGo = v; commit() }
             }
         }
     }
@@ -623,7 +714,7 @@ class SettingsActivity : ComponentActivity() {
     @Composable
     private fun ChoiceRow(title: String, subtitle: String?, options: List<String>, selected: Int, shapes: ListItemShapes, onPick: (Int) -> Unit) {
         var open by remember { mutableStateOf(false) }
-        val surfaces = LocalAppSurfaces.current
+        val safeSelected = selected.coerceIn(0, (options.size - 1).coerceAtLeast(0))
         SegmentedListItem(
             onClick = { open = true },
             shapes = shapes,
@@ -637,116 +728,101 @@ class SettingsActivity : ComponentActivity() {
                         onClick = { open = true },
                         shapes = pillShapes,
                         contentPadding = PaddingValues(start = 14.dp, end = 8.dp),
-                        modifier = Modifier.heightIn(min = 40.dp).semantics { contentDescription = "$title: ${options[selected]}" },
+                        modifier = Modifier.heightIn(min = 40.dp).semantics { contentDescription = "$title: ${options[safeSelected]}" },
                     ) {
-                        Text(options[selected], style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp), maxLines = 1)
+                        Text(options[safeSelected], style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp), maxLines = 1)
                         Spacer(Modifier.width(4.dp))
                         Icon(painterResource(R.drawable.ic_arrow_down), contentDescription = null, modifier = Modifier.size(20.dp))
                     }
-                    DropdownMenu(
+                    AppDropdownMenu(
                         expanded = open,
-                        onDismissRequest = { open = false },
-                        shape = RoundedCornerShape(20.dp),
-                        containerColor = surfaces.inset,
-                    ) {
-                        val itemShape = RoundedCornerShape(14.dp)
-                        options.forEachIndexed { i, label ->
-                            SelectableDropdownMenuItem(
-                                selected = i == selected,
-                                onClick = { open = false; if (i != selected) onPick(i) },
-                                text = { Text(label, style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp)) },
-                                shapes = MenuDefaults.itemShapes(shape = itemShape, selectedShape = itemShape),
-                                leadingIcon = { Spacer(Modifier.size(20.dp)) },
-                                selectedLeadingIcon = { Icon(painterResource(R.drawable.ic_check), contentDescription = null, modifier = Modifier.size(20.dp)) },
-                                colors = MenuDefaults.selectableItemColors(
-                                    containerColor = Color.Transparent,
-                                    selectedContainerColor = surfaces.selection,
-                                    selectedTextColor = surfaces.onSelection,
-                                    selectedLeadingIconColor = surfaces.onSelection,
-                                ),
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
-                            )
-                        }
-                    }
+                        onDismiss = { open = false },
+                        options = options,
+                        selectedIndex = safeSelected,
+                        onPick = { i -> open = false; if (i != safeSelected) onPick(i) },
+                        fontSize = 15.sp,
+                        iconSize = 20.dp,
+                    )
                 }
             },
         ) { Text(title, style = titleStyle, color = MaterialTheme.colorScheme.onSurface) }
     }
 
     @Composable
-    private fun FoldersCard() {
+    private fun FoldersCard(shapes: ListItemShapes) {
         val counts = ScanJob.folderCounts
         val surfaces = LocalAppSurfaces.current
         val motion = MaterialTheme.motionScheme
         val insetColors = groupItemColors(surfaces.inset)
-        Group {
-            item { shapes ->
-                Card(
-                    shape = shapes.shape,
-                    colors = CardDefaults.cardColors(containerColor = surfaces.card),
-                    modifier = Modifier.fillMaxWidth(),
+        Card(
+            shape = shapes.shape,
+            colors = CardDefaults.cardColors(containerColor = surfaces.card),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(Modifier.padding(start = 20.dp, top = 18.dp, end = 20.dp, bottom = 18.dp)) {
+                if (folders.isEmpty()) {
+                    Text(
+                        "Choose your root music folder (like Music) to filter albums and allow saving covers.",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(bottom = 14.dp),
+                    )
+                }
+                val collapsible = folders.size > 2
+                AnimatedVisibility(
+                    visible = collapsible,
+                    enter = AppMotion.expandVertical(Alignment.Top),
+                    exit = AppMotion.shrinkVertical(Alignment.Top),
                 ) {
-                    Column(Modifier.padding(start = 20.dp, top = 18.dp, end = 20.dp, bottom = 18.dp)) {
-                        if (folders.isEmpty()) {
-                            Text(
-                                "Choose your root music folder (like Music) to filter albums and allow saving covers.",
-                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(bottom = 14.dp),
-                            )
-                        }
-                        val collapsible = folders.size > 2
-                        if (collapsible) {
-                            val total = folders.sumOf { counts[it.docId] ?: 0 }
-                            val angle by animateFloatAsState(if (foldersExpanded) 270f else 90f, motion.defaultSpatialSpec(), label = "chevron")
-                            SegmentedListItem(
-                                onClick = { foldersExpanded = !foldersExpanded },
-                                shapes = groupItemShapes(0, 1, 18.dp, 18.dp),
-                                colors = insetColors,
-                                contentPadding = PaddingValues(start = 14.dp, top = 12.dp, end = 10.dp, bottom = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                trailingContent = {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(if (foldersExpanded) "Hide" else "Show", style = titleStyle.copy(fontSize = 14.sp), color = MaterialTheme.colorScheme.primary)
-                                        Icon(
-                                            painterResource(R.drawable.ic_chevron_right), contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp).rotate(angle),
-                                        )
-                                    }
-                                },
-                                modifier = Modifier
-                                    .padding(bottom = 8.dp)
-                                    .semantics { contentDescription = "Music folders, " + if (foldersExpanded) "expanded" else "collapsed" },
-                            ) {
-                                Text(
-                                    nf.plural(folders.size, "folder", "folders") + if (total > 0) "  ·  " + nf.plural(total, "song", "songs") else "",
-                                    style = titleStyle.copy(fontSize = 14.5.sp),
-                                    color = MaterialTheme.colorScheme.onSurface,
+                    val total = folders.sumOf { counts[it.docId] ?: 0 }
+                    val angleState = animateFloatAsState(if (foldersExpanded) 270f else 90f, motion.defaultSpatialSpec(), label = "chevron")
+                    SegmentedListItem(
+                        onClick = { foldersExpanded = !foldersExpanded },
+                        shapes = groupItemShapes(0, 1, 18.dp, 18.dp),
+                        colors = insetColors,
+                        contentPadding = PaddingValues(start = 14.dp, top = 12.dp, end = 10.dp, bottom = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        trailingContent = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(if (foldersExpanded) "Hide" else "Show", style = titleStyle.copy(fontSize = 14.sp), color = MaterialTheme.colorScheme.primary)
+                                Icon(
+                                    painterResource(R.drawable.ic_chevron_right), contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp).graphicsLayer { rotationZ = angleState.value },
                                 )
                             }
-                        }
-                        AnimatedVisibility(
-                            visible = !collapsible || foldersExpanded,
-                            enter = expandVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), expandFrom = Alignment.Top) + fadeIn(tween(160)),
-                            exit = shrinkVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), shrinkTowards = Alignment.Top) + fadeOut(tween(120)),
-                        ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                folders.forEachIndexed { i, f ->
-                                    key(f.docId) { FolderRow(f, counts[f.docId], groupItemShapes(i, folders.size, 18.dp, 4.dp), insetColors) }
-                                }
-                            }
-                        }
-                        FilledTonalButton(
-                            onClick = { pickFolders() },
-                            shapes = pillShapes,
-                            contentPadding = PaddingValues(horizontal = 22.dp),
-                            modifier = Modifier.padding(top = 10.dp).heightIn(min = 48.dp),
-                        ) {
-                            Icon(painterResource(R.drawable.ic_add), contentDescription = null, modifier = Modifier.size(20.dp))
-                            Spacer(Modifier.width(10.dp))
-                            Text("Add folder", style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp))
+                        },
+                        modifier = Modifier
+                            .padding(bottom = 8.dp)
+                            .semantics { contentDescription = "Music folders, " + if (foldersExpanded) "expanded" else "collapsed" },
+                    ) {
+                        Text(
+                            nf.plural(folders.size, "folder", "folders") + if (total > 0) "  ·  " + nf.plural(total, "song", "songs") else "",
+                            style = titleStyle.copy(fontSize = 14.5.sp),
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+                AnimatedVisibility(
+                    visible = !collapsible || foldersExpanded,
+                    enter = AppMotion.expandVertical(Alignment.Top),
+                    exit = AppMotion.shrinkVertical(Alignment.Top),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        folders.forEachIndexed { i, f ->
+                            key(f.docId) { FolderRow(f, counts[f.docId], groupItemShapes(i, folders.size, 18.dp, 4.dp), insetColors) }
                         }
                     }
+                }
+                FilledTonalButton(
+                    onClick = { pickFolders() },
+                    shapes = pillShapes,
+                    contentPadding = PaddingValues(horizontal = 22.dp),
+                    modifier = Modifier.padding(top = 10.dp).heightIn(min = 48.dp),
+                ) {
+                    Icon(painterResource(R.drawable.ic_add), contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Text("Add folder", style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp))
                 }
             }
         }
@@ -801,7 +877,7 @@ class SettingsActivity : ComponentActivity() {
     private fun credits(color: Color): AnnotatedString = buildAnnotatedString {
         val style = TextLinkStyles(SpanStyle(color = color, fontWeight = FontWeight.Bold))
         fun link(label: String, url: String) = withLink(LinkAnnotation.Url(url, style)) { append(label) }
-        append("Animated covers from ")
+        append("Animated artwork from ")
         link("artwork.m8tec.top", "https://artwork.m8tec.top")
         append("\nStatic covers from iTunes, Deezer and ")
         link("Cover Art Archive", "https://coverartarchive.org")

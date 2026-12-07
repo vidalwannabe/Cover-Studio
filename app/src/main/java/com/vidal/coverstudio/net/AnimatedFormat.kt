@@ -26,7 +26,7 @@ enum class AnimatedQualityPref(val key: String, val label: String, val targetHei
     ;
 
     companion object {
-        fun of(key: String?) = entries.firstOrNull { it.key == key } ?: Q1080_HEVC
+        fun of(key: String?) = entries.firstOrNull { it.key == key } ?: Q2160_HEVC
 
         fun pickVariant(variants: List<AnimatedVariant>, pref: AnimatedQualityPref): AnimatedVariant? {
             if (variants.isEmpty()) return null
@@ -41,17 +41,5 @@ enum class AnimatedQualityPref(val key: String, val label: String, val targetHei
             val same = variants.filter { it.height == height }
             return same.firstOrNull { it.isAvc } ?: same.firstOrNull()
         }
-    }
-}
-
-/** How the floating batch dock gets quality, size and format: asked on the dock, or taken from Settings. */
-enum class BatchOptionsPref(val key: String, val label: String) {
-    ASK("ask", "Ask every time"),
-    USER_PREFS("prefs", "User preferences"),
-    ;
-
-    companion object {
-        const val KEY = "batch_options"
-        fun of(key: String?) = entries.firstOrNull { it.key == key } ?: ASK
     }
 }

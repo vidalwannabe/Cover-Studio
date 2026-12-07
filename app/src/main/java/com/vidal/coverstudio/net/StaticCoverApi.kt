@@ -3,6 +3,8 @@ package com.vidal.coverstudio.net
 import java.net.URLEncoder
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONObject
 
 enum class StaticSource(val id: String, val label: String) {
@@ -54,6 +56,11 @@ data class StaticCoverCandidate(
 object StaticCoverApi {
     private val itunesPacer = Net.pacer(400L)
     private val mbPacer = Net.pacer(1100L)
+    private val searchPool = Executors.newFixedThreadPool(6, ThreadFactory { r ->
+        Thread(r, "static-cover").apply { isDaemon = true }
+    })
+
+    data class StaticSearchResult(val candidates: List<StaticCoverCandidate>, val hadError: Boolean)
 
     /** Best match per source, in source order. */
     fun searchAll(
@@ -62,11 +69,11 @@ object StaticCoverApi {
         enabledSources: Set<StaticSource>,
         isCancelled: () -> Boolean = { false },
     ): List<StaticCoverCandidate> =
-        searchEverySource(artist, album, enabledSources, isCancelled).mapNotNull { it.firstOrNull() }
+        searchEverySource(artist, album, enabledSources, isCancelled).first.mapNotNull { it.firstOrNull() }
 
     /**
      * Every matching cover, up to [perSource] per source (best first within each source), for the
-     * "Pick up on the go" grid. Same image URLs are listed once.
+     * pick grid. Same image URLs are listed once.
      */
     fun searchAllCandidates(
         artist: String,
@@ -75,36 +82,59 @@ object StaticCoverApi {
         perSource: Int = 6,
         isCancelled: () -> Boolean = { false },
     ): List<StaticCoverCandidate> =
-        searchEverySource(artist, album, enabledSources, isCancelled)
+        searchAllCandidatesWithStatus(artist, album, enabledSources, perSource, isCancelled).candidates
+
+    /** Same as [searchAllCandidates] plus whether any enabled source failed (so empty failures aren't cached). */
+    fun searchAllCandidatesWithStatus(
+        artist: String,
+        album: String,
+        enabledSources: Set<StaticSource>,
+        perSource: Int = 6,
+        isCancelled: () -> Boolean = { false },
+    ): StaticSearchResult {
+        val (lists, hadError) = searchEverySource(artist, album, enabledSources, isCancelled)
+        val candidates = lists
             .flatMap { it.take(perSource) }
             .distinctBy { it.urlFor(StaticQuality.ORIGINAL) }
+        return StaticSearchResult(candidates, hadError)
+    }
 
     private fun searchEverySource(
         artist: String,
         album: String,
         enabledSources: Set<StaticSource>,
         isCancelled: () -> Boolean,
-    ): List<List<StaticCoverCandidate>> {
-        if (enabledSources.isEmpty()) return emptyList()
+    ): Pair<List<List<StaticCoverCandidate>>, Boolean> {
+        if (enabledSources.isEmpty()) return emptyList<List<StaticCoverCandidate>>() to false
+        val hadError = AtomicBoolean(false)
         val tasks = mutableListOf<Callable<List<StaticCoverCandidate>>>()
         if (StaticSource.ITUNES in enabledSources) {
-            tasks += Callable { runCatching { searchItunesAll(artist, album, isCancelled) }.getOrDefault(emptyList()) }
+            tasks += Callable {
+                runCatching { searchItunesAll(artist, album, isCancelled) }
+                    .onFailure { hadError.set(true) }
+                    .getOrDefault(emptyList())
+            }
         }
         if (StaticSource.DEEZER in enabledSources) {
-            tasks += Callable { runCatching { searchDeezerAll(artist, album, isCancelled) }.getOrDefault(emptyList()) }
+            tasks += Callable {
+                runCatching { searchDeezerAll(artist, album, isCancelled) }
+                    .onFailure { hadError.set(true) }
+                    .getOrDefault(emptyList())
+            }
         }
         if (StaticSource.COVER_ART_ARCHIVE in enabledSources) {
-            tasks += Callable { runCatching { listOfNotNull(searchCoverArtArchive(artist, album, isCancelled)) }.getOrDefault(emptyList()) }
+            tasks += Callable {
+                runCatching { listOfNotNull(searchCoverArtArchive(artist, album, isCancelled)) }
+                    .onFailure { hadError.set(true) }
+                    .getOrDefault(emptyList())
+            }
         }
-        val pool = Executors.newFixedThreadPool(tasks.size)
-        return try {
-            pool.invokeAll(tasks)
-                .mapNotNull { runCatching { it.get() }.getOrNull() }
-                .filter { it.isNotEmpty() }
-                .sortedBy { it.first().source.ordinal }
-        } finally {
-            pool.shutdownNow()
-        }
+        val futures = tasks.map { searchPool.submit(it) }
+        val results = futures
+            .mapNotNull { runCatching { it.get() }.onFailure { hadError.set(true) }.getOrNull() }
+            .filter { it.isNotEmpty() }
+            .sortedBy { it.first().source.ordinal }
+        return results to (hadError.get() || isCancelled())
     }
 
     fun searchItunes(artist: String, album: String, isCancelled: () -> Boolean = { false }): StaticCoverCandidate? =

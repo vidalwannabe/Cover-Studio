@@ -62,7 +62,6 @@ class MediaStoreScanner(private val ctx: Context) {
     /** A cover-named image row. [animated] is null for a WebP whose header was not read yet. */
     private class ImageRow(
         val id: Long,
-        val docId: String,
         val name: String,
         val nameLower: String,
         val cacheKey: String,
@@ -70,7 +69,7 @@ class MediaStoreScanner(private val ctx: Context) {
         @Volatile var animated: Boolean?,
     )
 
-    private class VideoRow(val docId: String, val name: String, val nameLower: String, val buckets: List<Bucket>)
+    private class VideoRow(val name: String, val nameLower: String, val buckets: List<Bucket>)
 
     private val webpCacheFile = File(ctx.filesDir, "webp_anim_cache.json")
 
@@ -144,7 +143,7 @@ class MediaStoreScanner(private val ctx: Context) {
                 for (b in r.buckets) {
                     if (prio < b.animatedPriority) {
                         b.animatedPriority = prio
-                        b.animatedCoverId = r.docId
+                        b.animatedCoverId = "${b.dirId}/${r.name}"
                         b.animatedCoverName = r.name
                     }
                 }
@@ -154,7 +153,7 @@ class MediaStoreScanner(private val ctx: Context) {
                 for (b in r.buckets) {
                     if (prio < b.staticPriority) {
                         b.staticPriority = prio
-                        b.staticCoverId = r.docId
+                        b.staticCoverId = "${b.dirId}/${r.name}"
                         b.staticCoverName = r.name
                         b.staticMediaId = r.id
                     }
@@ -167,7 +166,7 @@ class MediaStoreScanner(private val ctx: Context) {
             for (b in r.buckets) {
                 if (prio < b.animatedPriority) {
                     b.animatedPriority = prio
-                    b.animatedCoverId = r.docId
+                    b.animatedCoverId = "${b.dirId}/${r.name}"
                     b.animatedCoverName = r.name
                 }
             }
@@ -259,7 +258,8 @@ class MediaStoreScanner(private val ctx: Context) {
                 if (!AudioExt.isAudio(fileName)) continue
                 val dirPath = path.substring(0, slash)
                 val prefix = PathDocMapper.matchFolder(dirPath, prefixes) ?: continue
-                val dirDocId = PathDocMapper.fsPathToDocId(dirPath, extRoot, docsRoot) ?: continue
+                val preferHome = prefix.folder.docId.startsWith("home:", ignoreCase = true)
+                val dirDocId = PathDocMapper.fsPathToDocId(dirPath, extRoot, docsRoot, preferHome) ?: continue
 
                 totalMatched++
                 if (totalMatched == 1 || totalMatched % 200 == 0) {
@@ -296,7 +296,7 @@ class MediaStoreScanner(private val ctx: Context) {
                     track = trackVal,
                     durationMs = if (c.isNull(durationCol)) null else c.getLong(durationCol).takeIf { it > 0 },
                 )
-                val docId = PathDocMapper.fsPathToDocId(path, extRoot, docsRoot) ?: "$dirDocId/$fileName"
+                val docId = PathDocMapper.fsPathToDocId(path, extRoot, docsRoot, preferHome) ?: "$dirDocId/$fileName"
                 val label = PathDocMapper.folderLabel(dirPath, prefix)
                 val b = Bucket(
                     tree = prefix.folder.tree,
@@ -356,10 +356,9 @@ class MediaStoreScanner(private val ctx: Context) {
                 val name = c.getString(nameCol) ?: path.substring(slash + 1)
                 val nameLower = name.lowercase(Locale.ROOT)
                 val modSec = if (c.isNull(modCol)) 0L else c.getLong(modCol)
-                val docId = PathDocMapper.fsPathToDocId(path, extRoot, docsRoot) ?: continue
                 val ck = "$imgId|$modSec"
                 val animated = if (nameLower.endsWith(".webp")) webpCache[ck] else false
-                out += ImageRow(imgId, docId, name, nameLower, ck, list, animated)
+                out += ImageRow(imgId, name, nameLower, ck, list, animated)
             }
         }
     }
@@ -393,26 +392,14 @@ class MediaStoreScanner(private val ctx: Context) {
                 val dirLower = path.substring(0, slash).lowercase(Locale.ROOT)
                 val list = bucketsByDir[dirLower] ?: continue
                 val name = c.getString(nameCol) ?: path.substring(slash + 1)
-                val docId = PathDocMapper.fsPathToDocId(path, extRoot, docsRoot) ?: continue
-                out += VideoRow(docId, name, name.lowercase(Locale.ROOT), list)
+                out += VideoRow(name, name.lowercase(Locale.ROOT), list)
             }
         }
     }
 
-    private fun checkImageAnimWebp(imageId: Long): Boolean = try {
+    private fun checkImageAnimWebp(imageId: Long): Boolean {
         val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, imageId)
-        ctx.contentResolver.openInputStream(uri)?.use { stream ->
-            val buf = ByteArray(32)
-            var total = 0
-            while (total < buf.size) {
-                val n = stream.read(buf, total, buf.size - total)
-                if (n <= 0) break
-                total += n
-            }
-            CoverFiles.isAnimatedWebpHeader(buf, total)
-        } ?: false
-    } catch (_: Exception) {
-        false
+        return CoverFiles.isAnimatedWebp(ctx.contentResolver, uri)
     }
 
     private fun loadWebpCache(): MutableMap<String, Boolean> {

@@ -1,5 +1,11 @@
 package com.vidal.coverstudio.scan
 
+import android.content.ContentResolver
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import java.io.InputStream
+
 object CoverFiles {
     val STATIC_COVER_NAMES = listOf(
         "cover.jpg", "cover.jpeg", "cover.png", "cover.webp",
@@ -10,6 +16,31 @@ object CoverFiles {
     val ANIMATED_COVER_NAMES = listOf(
         "cover.mp4", "cover.webp", "folder.mp4", "folder.webp",
     )
+
+    fun mimeOrNull(fileName: String?): String? = when (fileName?.substringAfterLast('.', "")?.lowercase()) {
+        "mp4" -> "video/mp4"
+        "webp" -> "image/webp"
+        "png" -> "image/png"
+        "jpg", "jpeg" -> "image/jpeg"
+        else -> null
+    }
+
+    fun mimeFor(fileName: String?, fallback: String = "application/octet-stream"): String =
+        mimeOrNull(fileName) ?: fallback
+
+    /** Reads the first 32 bytes from [uri] and checks whether it is an animated WebP. */
+    fun isAnimatedWebp(resolver: ContentResolver, uri: Uri): Boolean = runCatching {
+        resolver.openInputStream(uri)?.use { stream ->
+            val buf = ByteArray(32)
+            var total = 0
+            while (total < buf.size) {
+                val n = stream.read(buf, total, buf.size - total)
+                if (n <= 0) break
+                total += n
+            }
+            isAnimatedWebpHeader(buf, total)
+        } ?: false
+    }.getOrDefault(false)
 
     /** Checks the first 32 bytes of a WebP file for the VP8X animation flag (bit 1 = 0x02). */
     fun isAnimatedWebpHeader(header: ByteArray, len: Int): Boolean {
@@ -24,5 +55,29 @@ object CoverFiles {
             header[14] != '8'.code.toByte() || header[15] != 'X'.code.toByte()
         ) return false
         return (header[20].toInt() and 0x02) != 0
+    }
+
+    /** Decodes [bytes] downsampled to fit around [targetPx] without allocating full-resolution bitmaps. */
+    fun decodeSampled(bytes: ByteArray, targetPx: Int, config: Bitmap.Config? = null): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= targetPx) sample *= 2
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            if (config != null) inPreferredConfig = config
+        }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+    }
+
+    /** Decodes a stream opened twice via [open], downsampled so both sides are around [targetPx]. */
+    fun decodeSampledStream(open: () -> InputStream?, targetPx: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        open()?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= targetPx && bounds.outHeight / (sample * 2) >= targetPx) sample *= 2
+        return open()?.use { BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample }) }
     }
 }

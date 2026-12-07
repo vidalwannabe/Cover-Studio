@@ -88,21 +88,21 @@ object SafeWrite {
         fun findId(target: String): String? =
             names[target] ?: names.entries.firstOrNull { it.key.equals(target, ignoreCase = true) }?.value
 
-        findId("$name.part")?.let { DocumentsContract.deleteDocument(resolver, doc(tree, it)) }
+        var partDeleted = false
+        findId("$name.part")?.let {
+            if (runCatching { DocumentsContract.deleteDocument(resolver, doc(tree, it)) }.getOrDefault(false)) {
+                partDeleted = true
+            }
+        }
+        if (partDeleted) names = children(resolver, tree, dirId)
         findId("$name.old")?.let { oldId ->
             if (findId(name) == null) DocumentsContract.renameDocument(resolver, doc(tree, oldId), name)
             else DocumentsContract.deleteDocument(resolver, doc(tree, oldId))
             names = children(resolver, tree, dirId)
         }
 
-        val mime = when (name.substringAfterLast('.', "").lowercase()) {
-            "mp4" -> "video/mp4"
-            "webp" -> "image/webp"
-            "png" -> "image/png"
-            "jpg", "jpeg" -> "image/jpeg"
-            else -> "application/octet-stream"
-        }
-        val part = DocumentsContract.createDocument(resolver, dir, mime, "$name.part")
+        // Always create the temp part as octet-stream so SAF providers don't append a duplicate extension (.part.jpg)
+        val part = DocumentsContract.createDocument(resolver, dir, "application/octet-stream", "$name.part")
             ?: error("could not create $name.part")
         try {
             val out = resolver.openOutputStream(part, "wt") ?: throw java.io.IOException("could not open output stream for $name.part")
