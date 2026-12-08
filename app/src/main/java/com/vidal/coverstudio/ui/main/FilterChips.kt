@@ -122,6 +122,26 @@ internal fun FilterChipRows(
     // With format chips in use, only a parent they stack on shows as picked
     fun parentSelected(f: Filter) = (!showBottom || f.stackable) && selectedParent?.key == f.key
 
+    // Parent chips of one end of the top row: leading ones, or the trailing ones that close it
+    val parentChips: @Composable RowScope.(trailing: Boolean) -> Unit = { trailing ->
+        for ((i, f) in parents.withIndex()) {
+            if (f.trailing != trailing) continue
+            key(if (trailing) "end:${f.key}" else f.key) {
+                ParentChip(
+                    filter = f,
+                    count = parentCounts.getOrElse(i) { 0 },
+                    visible = parentVisible(i, f),
+                    selected = parentSelected(f),
+                    enter = parentEnter,
+                    exit = parentExit,
+                    countAlpha = { countFade.value },
+                    nf = nf,
+                    onClick = { onToggleParent(f) },
+                )
+            }
+        }
+    }
+
     CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
         Column(Modifier.fillMaxWidth()) {
             AnimatedVisibility(
@@ -136,22 +156,7 @@ internal fun FilterChipRows(
                         .padding(start = 16.dp, top = 12.dp, end = 8.dp, bottom = topBottomPad),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    for ((i, f) in parents.withIndex()) {
-                        if (f.trailing) continue
-                        key(f.key) {
-                            ParentChip(
-                                filter = f,
-                                count = parentCounts.getOrElse(i) { 0 },
-                                visible = parentVisible(i, f),
-                                selected = parentSelected(f),
-                                enter = parentEnter,
-                                exit = parentExit,
-                                countAlpha = { countFade.value },
-                                nf = nf,
-                                onClick = { onToggleParent(f) },
-                            )
-                        }
-                    }
+                    parentChips(false)
                     for (fmt in formatChips) {
                         key("top:${fmt.key}") {
                             AnimatedVisibility(
@@ -172,22 +177,7 @@ internal fun FilterChipRows(
                         }
                     }
                     // Trailing parents (Animated unavailable) close the row, after every format chip
-                    for ((i, f) in parents.withIndex()) {
-                        if (!f.trailing) continue
-                        key("end:${f.key}") {
-                            ParentChip(
-                                filter = f,
-                                count = parentCounts.getOrElse(i) { 0 },
-                                visible = parentVisible(i, f),
-                                selected = parentSelected(f),
-                                enter = parentEnter,
-                                exit = parentExit,
-                                countAlpha = { countFade.value },
-                                nf = nf,
-                                onClick = { onToggleParent(f) },
-                            )
-                        }
-                    }
+                    parentChips(true)
                 }
             }
             AnimatedVisibility(

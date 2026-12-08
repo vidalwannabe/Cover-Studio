@@ -270,20 +270,19 @@ internal fun BatchDownloadDock(
         )
 
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(12.dp)) {
-            val shownBatch = rememberLastWhile(reportVisible, batchState)
             FloatingReportCard(
                 visible = reportVisible,
                 title = when {
-                    shownBatch.running -> "Downloading…"
-                    shownBatch.cancelled -> "Stopped"
+                    batchState.running -> "Downloading…"
+                    batchState.cancelled -> "Stopped"
                     else -> "Download finished"
                 },
-                subtitle = "${shownBatch.done} of ${shownBatch.total} " + if (shownBatch.total == 1) "album" else "albums",
-                entries = shownBatch.entries,
+                subtitle = "${batchState.done} of ${batchState.total} " + if (batchState.total == 1) "album" else "albums",
+                entries = batchState.entries,
                 covers = covers,
                 onClose = { CoverDownloadManager.dismissBatchReport() },
-                reportKey = shownBatch.runId,
-                running = shownBatch.running,
+                reportKey = batchState.runId,
+                running = batchState.running,
                 bottomSpacer = mainVisible,
                 onExpandedChanged = { exp -> onReportExpandedChanged(reportVisible && exp) },
             )

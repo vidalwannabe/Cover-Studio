@@ -227,57 +227,28 @@ object CoverDownloadManager {
         covers: CoverLoader,
         onCompleted: () -> Unit,
     ) {
-        val flag = AtomicBoolean(false)
-        val app = ctx.applicationContext
-        val fileName = animCoverFileName(app, format)
-        val runId: Long
-        synchronized(startLock) {
-            if (isBusy() || AvailabilityChecker.state.value.running) return
-            cancelFlag = flag
-            runId = runSeq.incrementAndGet()
-            val verb = if (fileName.lowercase() in album.existingFileNames) "Replacing" else "Downloading"
-            _state.value = CoverTaskState(
-                running = true,
-                albumKey = album.key,
-                mode = BatchCoverMode.ANIMATED,
-                progress = 0f,
-                indeterminate = true,
-                status = "$verb ${variant.qualityLabel} ${variant.codecLabel} ${format.label}…",
-                runId = runId,
+        val fileName = animCoverFileName(ctx, format)
+        runSingleDownload(
+            ctx = ctx,
+            album = album,
+            mode = BatchCoverMode.ANIMATED,
+            fileName = fileName,
+            startProgress = 0f,
+            startStatus = { verb -> "$verb ${variant.qualityLabel} ${variant.codecLabel} ${format.label}…" },
+            cleanStaleTemps = true,
+            onCompleted = onCompleted,
+        ) { app, isCancelled, onStep ->
+            performAnimatedSave(
+                app = app,
+                album = album,
+                variant = variant,
+                format = format,
+                fileName = fileName,
+                covers = covers,
+                isCancelled = isCancelled,
+                onStep = onStep,
             )
         }
-        CoverDownloadService.start(app)
-        Thread {
-            cleanupStaleTemps(app)
-            try {
-                val uri = performAnimatedSave(
-                    app = app,
-                    album = album,
-                    variant = variant,
-                    format = format,
-                    fileName = fileName,
-                    covers = covers,
-                    isCancelled = { flag.get() },
-                    onStep = { p, indet, msg ->
-                        _state.update { it.copy(progress = p, indeterminate = indet, status = msg) }
-                        CoverDownloadService.update(app)
-                    },
-                )
-                _state.value = CoverTaskState(
-                    running = false,
-                    albumKey = album.key,
-                    mode = BatchCoverMode.ANIMATED,
-                    progress = 1f,
-                    report = listOf(ReportEntry(album, ReportKind.ANIMATED, fileName, uri)),
-                    runId = runId,
-                )
-                onCompleted()
-            } catch (e: Throwable) {
-                _state.value = failedState(app, album, BatchCoverMode.ANIMATED, flag.get(), e, runId)
-            } finally {
-                CoverDownloadService.finish(app)
-            }
-        }.start()
     }
 
     fun downloadAnimatedFromUrl(
@@ -288,55 +259,125 @@ object CoverDownloadManager {
         covers: CoverLoader,
         onCompleted: () -> Unit,
     ) {
+        val fileName = animCoverFileName(ctx, format)
+        val dims = pick.dimensionsLabel?.let { "$it " }.orEmpty()
+        runSingleDownload(
+            ctx = ctx,
+            album = album,
+            mode = BatchCoverMode.ANIMATED,
+            fileName = fileName,
+            startProgress = 0f,
+            startStatus = { verb -> "$verb $dims${format.label}…" },
+            cleanStaleTemps = true,
+            onCompleted = onCompleted,
+        ) { app, isCancelled, onStep ->
+            val uri = performAnimatedUrlSave(
+                app = app,
+                album = album,
+                pick = pick,
+                format = format,
+                fileName = fileName,
+                covers = covers,
+                isCancelled = isCancelled,
+                onStep = onStep,
+            )
+            AnimatedAvailability.markAvailable(album)
+            uri
+        }
+    }
+
+    fun downloadStatic(
+        ctx: Context,
+        album: AlbumItem,
+        candidate: StaticCoverCandidate,
+        quality: StaticQuality,
+        format: StaticFormat,
+        covers: CoverLoader,
+        onCompleted: () -> Unit,
+    ) {
+        val fileName = staticCoverFileName(ctx, format)
+        runSingleDownload(
+            ctx = ctx,
+            album = album,
+            mode = BatchCoverMode.STATIC,
+            fileName = fileName,
+            startProgress = 0.2f,
+            startStatus = { verb -> "$verb $fileName from ${candidate.source.label}…" },
+            cleanStaleTemps = false,
+            onCompleted = onCompleted,
+        ) { app, isCancelled, onStep ->
+            performStaticSave(
+                app = app,
+                album = album,
+                candidate = candidate,
+                quality = quality,
+                format = format,
+                fileName = fileName,
+                covers = covers,
+                isCancelled = isCancelled,
+                onStep = onStep,
+            )
+        }
+    }
+
+    /**
+     * Shared run of a single-album download: takes the start lock, shows the starting state with
+     * [startStatus] (given "Downloading" or "Replacing"), keeps the foreground service up, runs
+     * [save] on its own thread and leaves the saved or failed state for the card's report.
+     */
+    private fun runSingleDownload(
+        ctx: Context,
+        album: AlbumItem,
+        mode: BatchCoverMode,
+        fileName: String,
+        startProgress: Float,
+        startStatus: (verb: String) -> String,
+        cleanStaleTemps: Boolean,
+        onCompleted: () -> Unit,
+        save: (app: Context, isCancelled: () -> Boolean, onStep: (Float, Boolean, String) -> Unit) -> Uri?,
+    ) {
         val flag = AtomicBoolean(false)
         val app = ctx.applicationContext
-        val fileName = animCoverFileName(app, format)
         val runId: Long
         synchronized(startLock) {
             if (isBusy() || AvailabilityChecker.state.value.running) return
             cancelFlag = flag
             runId = runSeq.incrementAndGet()
             val verb = if (fileName.lowercase() in album.existingFileNames) "Replacing" else "Downloading"
-            val dims = pick.dimensionsLabel?.let { "$it " }.orEmpty()
             _state.value = CoverTaskState(
                 running = true,
                 albumKey = album.key,
-                mode = BatchCoverMode.ANIMATED,
-                progress = 0f,
+                mode = mode,
+                progress = startProgress,
                 indeterminate = true,
-                status = "$verb $dims${format.label}…",
+                status = startStatus(verb),
                 runId = runId,
             )
         }
         CoverDownloadService.start(app)
         Thread {
-            cleanupStaleTemps(app)
+            if (cleanStaleTemps) cleanupStaleTemps(app)
             try {
-                val uri = performAnimatedUrlSave(
-                    app = app,
-                    album = album,
-                    pick = pick,
-                    format = format,
-                    fileName = fileName,
-                    covers = covers,
-                    isCancelled = { flag.get() },
-                    onStep = { p, indet, msg ->
+                val uri = save(
+                    app,
+                    { flag.get() },
+                    { p, indet, msg ->
                         _state.update { it.copy(progress = p, indeterminate = indet, status = msg) }
                         CoverDownloadService.update(app)
                     },
                 )
-                AnimatedAvailability.markAvailable(album)
+                val kind = if (mode == BatchCoverMode.ANIMATED) ReportKind.ANIMATED else ReportKind.STATIC
                 _state.value = CoverTaskState(
                     running = false,
                     albumKey = album.key,
-                    mode = BatchCoverMode.ANIMATED,
+                    mode = mode,
                     progress = 1f,
-                    report = listOf(ReportEntry(album, ReportKind.ANIMATED, fileName, uri)),
+                    report = listOf(ReportEntry(album, kind, fileName, uri)),
                     runId = runId,
                 )
                 onCompleted()
             } catch (e: Throwable) {
-                _state.value = failedState(app, album, BatchCoverMode.ANIMATED, flag.get(), e, runId)
+                _state.value = failedState(app, album, mode, flag.get(), e, runId)
             } finally {
                 CoverDownloadService.finish(app)
             }
@@ -363,68 +404,6 @@ object CoverDownloadManager {
         )
     }
 
-    fun downloadStatic(
-        ctx: Context,
-        album: AlbumItem,
-        candidate: StaticCoverCandidate,
-        quality: StaticQuality,
-        format: StaticFormat,
-        covers: CoverLoader,
-        onCompleted: () -> Unit,
-    ) {
-        val flag = AtomicBoolean(false)
-        val app = ctx.applicationContext
-        val fileName = staticCoverFileName(app, format)
-        val runId: Long
-        synchronized(startLock) {
-            if (isBusy() || AvailabilityChecker.state.value.running) return
-            cancelFlag = flag
-            runId = runSeq.incrementAndGet()
-            val verb = if (fileName.lowercase() in album.existingFileNames) "Replacing" else "Downloading"
-            _state.value = CoverTaskState(
-                running = true,
-                albumKey = album.key,
-                mode = BatchCoverMode.STATIC,
-                progress = 0.2f,
-                indeterminate = true,
-                status = "$verb $fileName from ${candidate.source.label}…",
-                runId = runId,
-            )
-        }
-        CoverDownloadService.start(app)
-        Thread {
-            try {
-                val uri = performStaticSave(
-                    app = app,
-                    album = album,
-                    candidate = candidate,
-                    quality = quality,
-                    format = format,
-                    fileName = fileName,
-                    covers = covers,
-                    isCancelled = { flag.get() },
-                    onStep = { p, indet, msg ->
-                        _state.update { it.copy(progress = p, indeterminate = indet, status = msg) }
-                        CoverDownloadService.update(app)
-                    },
-                )
-                _state.value = CoverTaskState(
-                    running = false,
-                    albumKey = album.key,
-                    mode = BatchCoverMode.STATIC,
-                    progress = 1f,
-                    report = listOf(ReportEntry(album, ReportKind.STATIC, fileName, uri)),
-                    runId = runId,
-                )
-                onCompleted()
-            } catch (e: Throwable) {
-                _state.value = failedState(app, album, BatchCoverMode.STATIC, flag.get(), e, runId)
-            } finally {
-                CoverDownloadService.finish(app)
-            }
-        }.start()
-    }
-
     fun startBatchAnimated(
         ctx: Context,
         albums: List<AlbumItem>,
@@ -434,133 +413,60 @@ object CoverDownloadManager {
         covers: CoverLoader,
         onAlbumUpdated: () -> Unit,
     ) {
-        if (albums.isEmpty()) return
-        val flag = AtomicBoolean(false)
-        val runId: Long
-        synchronized(startLock) {
-            if (isBusy() || AvailabilityChecker.state.value.running) return
-            batchCancelFlag = flag
-            runId = runSeq.incrementAndGet()
-            _batchState.value = BatchTaskState(
-                running = true,
-                finished = false,
-                mode = BatchCoverMode.ANIMATED,
-                done = 0,
-                total = albums.size,
-                currentAlbum = albums.first().albumName,
-                currentStep = "Starting…",
-                runId = runId,
-            )
-        }
-        val app = ctx.applicationContext
-        CoverDownloadService.start(app)
-        Thread {
-            cleanupStaleTemps(app)
-            var saved = 0
-            var notFound = 0
-            var failed = 0
-            var done = 0
-            val entries = ArrayList<ReportEntry>(albums.size)
-            try {
-                for (album in albums) {
-                    if (flag.get()) break
-                    _batchState.update {
-                        it.copy(
-                            done = done,
-                            albumProgress = 0f,
-                            currentAlbum = album.albumName,
-                            currentStep = "Searching artwork.m8tec.top…",
-                        )
-                    }
-                    CoverDownloadService.update(app, force = true)
-                    try {
-                        // Albums already known to have no animated artwork aren't searched again
-                        val lookup = if (AnimatedAvailability.isMissing(album)) {
-                            ArtworkM8tecApi.Lookup.NotFound
-                        } else {
-                            ArtworkM8tecApi.lookup(album.artistName, album.albumName) { flag.get() }
-                        }
-                        if (flag.get()) break
-                        if (lookup == ArtworkM8tecApi.Lookup.NotFound) AnimatedAvailability.markMissing(album)
-                        if (lookup is ArtworkM8tecApi.Lookup.Found) AnimatedAvailability.markAvailable(album)
-
-                        when (lookup) {
-                            ArtworkM8tecApi.Lookup.Failed -> {
-                                failed++
-                                entries += ReportEntry(album, ReportKind.ERROR, note = "Couldn't reach artwork.m8tec.top")
-                            }
-                            ArtworkM8tecApi.Lookup.NotFound -> {
-                                notFound++
-                                entries += ReportEntry(album, ReportKind.NOT_FOUND, note = "No animated artwork on artwork.m8tec.top")
-                            }
-                            is ArtworkM8tecApi.Lookup.Found -> {
-                                val res = lookup.result
-                                val variants = res.variantsFor(preferTall).ifEmpty { res.variantsFor(!preferTall) }
-                                val variant = AnimatedQualityPref.pickVariant(variants, qualityPref)
-                                if (variant == null) {
-                                    notFound++
-                                    entries += ReportEntry(album, ReportKind.NOT_FOUND, note = "No animated artwork on artwork.m8tec.top")
-                                } else {
-                                    val fileName = animCoverFileName(app, format)
-                                    val uri = performAnimatedSave(
-                                        app = app,
-                                        album = album,
-                                        variant = variant,
-                                        format = format,
-                                        fileName = fileName,
-                                        covers = covers,
-                                        isCancelled = { flag.get() },
-                                        onStep = { p, _, msg ->
-                                            _batchState.update { it.copy(currentStep = msg, albumProgress = p.coerceIn(0f, 1f)) }
-                                            CoverDownloadService.update(app)
-                                        },
-                                    )
-                                    saved++
-                                    entries += ReportEntry(album, ReportKind.ANIMATED, fileName, uri)
-                                    onAlbumUpdated()
-                                }
-                            }
-                        }
-                    } catch (e: Throwable) {
-                        if (flag.get()) break
-                        CrashLog.note(app, e)
-                        failed++
-                        entries += ReportEntry(album, ReportKind.ERROR, note = e.message ?: "Download failed")
-                    }
-                    done++
-                    _batchState.update {
-                        it.copy(done = done, albumProgress = 0f, saved = saved, notFound = notFound, failed = failed, entries = entries.toList())
-                    }
-                }
-            } finally {
-                AnimatedAvailability.flush()
-                val cancelled = flag.get()
-                _batchState.update {
-                    it.copy(
-                        running = false,
-                        finished = true,
-                        done = done,
-                        currentAlbum = "",
-                        currentStep = "",
-                        saved = saved,
-                        notFound = notFound,
-                        failed = failed,
-                        cancelled = cancelled,
-                        albumProgress = 0f,
-                        entries = entries.toList(),
-                    )
-                }
-                val parts = mutableListOf("$saved saved")
-                if (notFound > 0) parts += "$notFound not found"
-                if (failed > 0) parts += "$failed failed"
-                CoverDownloadService.finish(
-                    app,
-                    doneTitle = if (cancelled) "Animated artwork stopped" else "Animated artwork finished",
-                    doneText = parts.joinToString("  ·  "),
-                    hasError = failed > 0,
-                )
+        runBatch(
+            ctx = ctx,
+            albums = albums,
+            mode = BatchCoverMode.ANIMATED,
+            searchingStep = "Searching artwork.m8tec.top…",
+            cleanStaleTemps = true,
+            onFinish = { AnimatedAvailability.flush() },
+        ) { app, album, tally, flag ->
+            // Albums already known to have no animated artwork aren't searched again
+            val lookup = if (AnimatedAvailability.isMissing(album)) {
+                ArtworkM8tecApi.Lookup.NotFound
+            } else {
+                ArtworkM8tecApi.lookup(album.artistName, album.albumName) { flag.get() }
             }
-        }.start()
+            if (flag.get()) return@runBatch false
+            if (lookup == ArtworkM8tecApi.Lookup.NotFound) AnimatedAvailability.markMissing(album)
+            if (lookup is ArtworkM8tecApi.Lookup.Found) AnimatedAvailability.markAvailable(album)
+
+            when (lookup) {
+                ArtworkM8tecApi.Lookup.Failed -> {
+                    tally.failed++
+                    tally.entries += ReportEntry(album, ReportKind.ERROR, note = "Couldn't reach artwork.m8tec.top")
+                }
+                ArtworkM8tecApi.Lookup.NotFound -> {
+                    tally.notFound++
+                    tally.entries += ReportEntry(album, ReportKind.NOT_FOUND, note = "No animated artwork on artwork.m8tec.top")
+                }
+                is ArtworkM8tecApi.Lookup.Found -> {
+                    val res = lookup.result
+                    val variants = res.variantsFor(preferTall).ifEmpty { res.variantsFor(!preferTall) }
+                    val variant = AnimatedQualityPref.pickVariant(variants, qualityPref)
+                    if (variant == null) {
+                        tally.notFound++
+                        tally.entries += ReportEntry(album, ReportKind.NOT_FOUND, note = "No animated artwork on artwork.m8tec.top")
+                    } else {
+                        val fileName = animCoverFileName(app, format)
+                        val uri = performAnimatedSave(
+                            app = app,
+                            album = album,
+                            variant = variant,
+                            format = format,
+                            fileName = fileName,
+                            covers = covers,
+                            isCancelled = { flag.get() },
+                            onStep = batchOnStep(app),
+                        )
+                        tally.saved++
+                        tally.entries += ReportEntry(album, ReportKind.ANIMATED, fileName, uri)
+                        onAlbumUpdated()
+                    }
+                }
+            }
+            true
+        }
     }
 
     fun startBatchStatic(
@@ -574,6 +480,99 @@ object CoverDownloadManager {
         pickOnGo: Boolean = true,
         caaReleases: Boolean = false,
     ) {
+        runBatch(
+            ctx = ctx,
+            albums = albums,
+            mode = BatchCoverMode.STATIC,
+            searchingStep = "Searching static covers…",
+            cleanStaleTemps = false,
+            onFinish = {
+                pendingPick = null
+                StaticPrefetch.clear()
+            },
+        ) { app, album, tally, flag ->
+            val (candidates, hadError) = if (pickOnGo) {
+                StaticCoverApi.searchAllCandidatesWithStatus(
+                    album.artistName, album.albumName, enabledSources,
+                    isCancelled = { flag.get() }, caaReleases = caaReleases,
+                )
+            } else {
+                val list = StaticCoverApi.searchAll(album.artistName, album.albumName, enabledSources) { flag.get() }
+                StaticCoverApi.StaticSearchResult(list, false)
+            }
+            if (flag.get()) return@runBatch false
+            var cand: StaticCoverCandidate? = null
+            if (candidates.isNotEmpty()) {
+                cand = if (pickOnGo) waitForPick(app, album, candidates, flag) else candidates.first()
+                if (flag.get()) return@runBatch false
+                if (cand == null) {
+                    tally.skipped++
+                    tally.entries += ReportEntry(album, ReportKind.SKIPPED, note = "Skipped")
+                }
+            }
+            if (cand == null) {
+                if (candidates.isEmpty()) {
+                    if (hadError) {
+                        tally.failed++
+                        tally.entries += ReportEntry(album, ReportKind.ERROR, note = "Couldn't reach static cover sources")
+                    } else {
+                        tally.notFound++
+                        tally.entries += ReportEntry(album, ReportKind.NOT_FOUND, note = "No static cover found")
+                    }
+                }
+            } else {
+                val fileName = staticCoverFileName(app, format)
+                val uri = performStaticSave(
+                    app = app,
+                    album = album,
+                    candidate = cand,
+                    quality = quality,
+                    format = format,
+                    fileName = fileName,
+                    covers = covers,
+                    isCancelled = { flag.get() },
+                    onStep = batchOnStep(app),
+                )
+                tally.saved++
+                tally.entries += ReportEntry(album, ReportKind.STATIC, fileName, uri)
+                onAlbumUpdated()
+            }
+            true
+        }
+    }
+
+    /** Counters and report entries of a batch run, filled album by album. */
+    private class BatchTally(size: Int) {
+        var done = 0
+        var saved = 0
+        var notFound = 0
+        var failed = 0
+        var skipped = 0
+        val entries = ArrayList<ReportEntry>(size)
+    }
+
+    /** Progress callback for the album a batch is saving: moves the bar inside that album. */
+    private fun batchOnStep(app: Context): (Float, Boolean, String) -> Unit = { p, _, msg ->
+        _batchState.update { it.copy(currentStep = msg, albumProgress = p.coerceIn(0f, 1f)) }
+        CoverDownloadService.update(app)
+    }
+
+    /**
+     * Shared run of a batch: takes the start lock, keeps the foreground service up and, on its own
+     * thread, calls [step] for each album until the list ends or the user stops it. [step] fills
+     * the tally and returns false to stop right away (the album isn't counted as done). An error
+     * thrown by [step] goes into the report. At the end [onFinish] runs, the state shows the
+     * totals and the notification gives a summary.
+     */
+    private fun runBatch(
+        ctx: Context,
+        albums: List<AlbumItem>,
+        mode: BatchCoverMode,
+        searchingStep: String,
+        cleanStaleTemps: Boolean,
+        onFinish: () -> Unit,
+        step: (app: Context, album: AlbumItem, tally: BatchTally, flag: AtomicBoolean) -> Boolean,
+    ) {
         if (albums.isEmpty()) return
         val flag = AtomicBoolean(false)
         val runId: Long
@@ -584,7 +583,7 @@ object CoverDownloadManager {
             _batchState.value = BatchTaskState(
                 running = true,
                 finished = false,
-                mode = BatchCoverMode.STATIC,
+                mode = mode,
                 done = 0,
                 total = albums.size,
                 currentAlbum = albums.first().albumName,
@@ -595,118 +594,66 @@ object CoverDownloadManager {
         val app = ctx.applicationContext
         CoverDownloadService.start(app)
         Thread {
-            var saved = 0
-            var notFound = 0
-            var failed = 0
-            var done = 0
-            var skipped = 0
-            val entries = ArrayList<ReportEntry>(albums.size)
+            if (cleanStaleTemps) cleanupStaleTemps(app)
+            val tally = BatchTally(albums.size)
             try {
                 for (album in albums) {
                     if (flag.get()) break
                     _batchState.update {
                         it.copy(
-                            done = done,
+                            done = tally.done,
                             albumProgress = 0f,
                             currentAlbum = album.albumName,
-                            currentStep = "Searching static covers…",
+                            currentStep = searchingStep,
                         )
                     }
                     CoverDownloadService.update(app, force = true)
                     try {
-                        val (candidates, hadError) = if (pickOnGo) {
-                            StaticCoverApi.searchAllCandidatesWithStatus(
-                                album.artistName, album.albumName, enabledSources,
-                                isCancelled = { flag.get() }, caaReleases = caaReleases,
-                            )
-                        } else {
-                            val list = StaticCoverApi.searchAll(album.artistName, album.albumName, enabledSources) { flag.get() }
-                            StaticCoverApi.StaticSearchResult(list, false)
-                        }
-                        if (flag.get()) break
-                        var cand: StaticCoverCandidate? = null
-                        if (candidates.isNotEmpty()) {
-                            cand = if (pickOnGo) waitForPick(app, album, candidates, flag) else candidates.first()
-                            if (flag.get()) break
-                            if (cand == null) {
-                                skipped++
-                                entries += ReportEntry(album, ReportKind.SKIPPED, note = "Skipped")
-                            }
-                        }
-                        if (cand == null) {
-                            if (candidates.isEmpty()) {
-                                if (hadError) {
-                                    failed++
-                                    entries += ReportEntry(album, ReportKind.ERROR, note = "Couldn't reach static cover sources")
-                                } else {
-                                    notFound++
-                                    entries += ReportEntry(album, ReportKind.NOT_FOUND, note = "No static cover found")
-                                }
-                            }
-                        } else {
-                            val fileName = staticCoverFileName(app, format)
-                            val uri = performStaticSave(
-                                app = app,
-                                album = album,
-                                candidate = cand,
-                                quality = quality,
-                                format = format,
-                                fileName = fileName,
-                                covers = covers,
-                                isCancelled = { flag.get() },
-                                onStep = { p, _, msg ->
-                                    _batchState.update { it.copy(currentStep = msg, albumProgress = p.coerceIn(0f, 1f)) }
-                                    CoverDownloadService.update(app)
-                                },
-                            )
-                            saved++
-                            entries += ReportEntry(album, ReportKind.STATIC, fileName, uri)
-                            onAlbumUpdated()
-                        }
+                        if (!step(app, album, tally, flag)) break
                     } catch (e: Throwable) {
                         if (flag.get()) break
                         CrashLog.note(app, e)
-                        failed++
-                        entries += ReportEntry(album, ReportKind.ERROR, note = e.message ?: "Download failed")
+                        tally.failed++
+                        tally.entries += ReportEntry(album, ReportKind.ERROR, note = e.message ?: "Download failed")
                     }
-                    done++
+                    tally.done++
                     _batchState.update {
                         it.copy(
-                            done = done, albumProgress = 0f, saved = saved, notFound = notFound, failed = failed,
-                            skipped = skipped, entries = entries.toList(),
+                            done = tally.done, albumProgress = 0f, saved = tally.saved, notFound = tally.notFound,
+                            failed = tally.failed, skipped = tally.skipped, entries = tally.entries.toList(),
                         )
                     }
                 }
             } finally {
-                pendingPick = null
-                StaticPrefetch.clear()
+                onFinish()
                 val cancelled = flag.get()
                 _batchState.update {
                     it.copy(
                         running = false,
                         finished = true,
-                        done = done,
+                        done = tally.done,
                         currentAlbum = "",
                         currentStep = "",
-                        saved = saved,
-                        notFound = notFound,
-                        failed = failed,
-                        skipped = skipped,
+                        saved = tally.saved,
+                        notFound = tally.notFound,
+                        failed = tally.failed,
+                        skipped = tally.skipped,
                         cancelled = cancelled,
                         albumProgress = 0f,
-                        entries = entries.toList(),
+                        entries = tally.entries.toList(),
                         pick = null,
                     )
                 }
-                val parts = mutableListOf("$saved saved")
-                if (skipped > 0) parts += "$skipped skipped"
-                if (notFound > 0) parts += "$notFound not found"
-                if (failed > 0) parts += "$failed failed"
+                val parts = mutableListOf("${tally.saved} saved")
+                if (tally.skipped > 0) parts += "${tally.skipped} skipped"
+                if (tally.notFound > 0) parts += "${tally.notFound} not found"
+                if (tally.failed > 0) parts += "${tally.failed} failed"
+                val what = if (mode == BatchCoverMode.ANIMATED) "Animated artwork" else "Static covers"
                 CoverDownloadService.finish(
                     app,
-                    doneTitle = if (cancelled) "Static covers stopped" else "Static covers finished",
+                    doneTitle = if (cancelled) "$what stopped" else "$what finished",
                     doneText = parts.joinToString("  ·  "),
-                    hasError = failed > 0,
+                    hasError = tally.failed > 0,
                 )
             }
         }.start()
@@ -746,35 +693,28 @@ object CoverDownloadManager {
         covers: CoverLoader,
         isCancelled: () -> Boolean,
         onStep: (Float, Boolean, String) -> Unit,
-    ): Uri? {
-        val seq = tmpSeq.incrementAndGet()
-        val tmpMp4 = File(app.cacheDir, "anim_dl_$seq.mp4")
-        try {
-            ArtworkM8tecApi.downloadMp4(
-                variant = variant,
-                destFile = tmpMp4,
-                onProgress = { p ->
-                    val scaled = if (format == AnimatedFormat.MP4) p * 0.9f else p * 0.35f
-                    onStep(scaled, p <= 0.01f, "Downloading ${variant.qualityLabel} ${variant.codecLabel} MP4… ${(p * 100).toInt()}%")
-                },
-                isCancelled = isCancelled,
-            )
-            if (isCancelled()) error("Cancelled")
-            return finalizeAnimatedSave(
-                app = app,
-                album = album,
-                tmpMp4 = tmpMp4,
-                format = format,
-                fileName = fileName,
-                maxDimension = minOf(maxOf(variant.width, variant.height), 1080),
-                fallbackMeta = CoverMeta(variant.width, variant.height, variant.codecLabel),
-                covers = covers,
-                isCancelled = isCancelled,
-                onStep = onStep,
-            )
-        } finally {
-            tmpMp4.delete()
-        }
+    ): Uri? = withTempMp4(app) { tmpMp4 ->
+        ArtworkM8tecApi.downloadMp4(
+            variant = variant,
+            destFile = tmpMp4,
+            onProgress = { p ->
+                onStep(downloadShare(format, p), p <= 0.01f, "Downloading ${variant.qualityLabel} ${variant.codecLabel} MP4… ${(p * 100).toInt()}%")
+            },
+            isCancelled = isCancelled,
+        )
+        if (isCancelled()) error("Cancelled")
+        finalizeAnimatedSave(
+            app = app,
+            album = album,
+            tmpMp4 = tmpMp4,
+            format = format,
+            fileName = fileName,
+            maxDimension = minOf(maxOf(variant.width, variant.height), 1080),
+            fallbackMeta = CoverMeta(variant.width, variant.height, variant.codecLabel),
+            covers = covers,
+            isCancelled = isCancelled,
+            onStep = onStep,
+        )
     }
 
     private fun performAnimatedUrlSave(
@@ -786,45 +726,52 @@ object CoverDownloadManager {
         covers: CoverLoader,
         isCancelled: () -> Boolean,
         onStep: (Float, Boolean, String) -> Unit,
-    ): Uri? {
-        val seq = tmpSeq.incrementAndGet()
-        val tmpMp4 = File(app.cacheDir, "anim_dl_$seq.mp4")
+    ): Uri? = withTempMp4(app) { tmpMp4 ->
+        val dims = pick.dimensionsLabel?.let { "$it " }.orEmpty()
+        Net.downloadToFile(
+            url = pick.url,
+            destFile = tmpMp4,
+            label = "Animated Artwork MP4",
+            onProgress = { done, total ->
+                val p = if (total > 0) (done.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                val pct = if (total > 0) " ${(p * 100).toInt()}%" else ""
+                onStep(downloadShare(format, p), total <= 0 || p <= 0.01f, "Downloading ${dims}MP4…$pct")
+            },
+            isCancelled = isCancelled,
+        )
+        if (isCancelled()) error("Cancelled")
+        val maxDim = if (pick.width > 0 || pick.height > 0) {
+            minOf(maxOf(pick.width, pick.height), 1080)
+        } else {
+            1080
+        }
+        finalizeAnimatedSave(
+            app = app,
+            album = album,
+            tmpMp4 = tmpMp4,
+            format = format,
+            fileName = fileName,
+            maxDimension = maxDim,
+            fallbackMeta = CoverMeta(pick.width, pick.height),
+            covers = covers,
+            isCancelled = isCancelled,
+            onStep = onStep,
+        )
+    }
+
+    /** Runs [block] with a fresh temporary MP4 in the cache, deleted afterwards. */
+    private inline fun <T> withTempMp4(app: Context, block: (File) -> T): T {
+        val tmpMp4 = File(app.cacheDir, "anim_dl_${tmpSeq.incrementAndGet()}.mp4")
         try {
-            val dims = pick.dimensionsLabel?.let { "$it " }.orEmpty()
-            Net.downloadToFile(
-                url = pick.url,
-                destFile = tmpMp4,
-                label = "Animated Artwork MP4",
-                onProgress = { done, total ->
-                    val p = if (total > 0) (done.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
-                    val scaled = if (format == AnimatedFormat.MP4) p * 0.9f else p * 0.35f
-                    val pct = if (total > 0) " ${(p * 100).toInt()}%" else ""
-                    onStep(scaled, total <= 0 || p <= 0.01f, "Downloading ${dims}MP4…$pct")
-                },
-                isCancelled = isCancelled,
-            )
-            if (isCancelled()) error("Cancelled")
-            val maxDim = if (pick.width > 0 || pick.height > 0) {
-                minOf(maxOf(pick.width, pick.height), 1080)
-            } else {
-                1080
-            }
-            return finalizeAnimatedSave(
-                app = app,
-                album = album,
-                tmpMp4 = tmpMp4,
-                format = format,
-                fileName = fileName,
-                maxDimension = maxDim,
-                fallbackMeta = CoverMeta(pick.width, pick.height),
-                covers = covers,
-                isCancelled = isCancelled,
-                onStep = onStep,
-            )
+            return block(tmpMp4)
         } finally {
             tmpMp4.delete()
         }
     }
+
+    /** Share of the progress bar the MP4 download takes: most of it for MP4, a third before WebP conversion. */
+    private fun downloadShare(format: AnimatedFormat, p: Float): Float =
+        if (format == AnimatedFormat.MP4) p * 0.9f else p * 0.35f
 
     private fun finalizeAnimatedSave(
         app: Context,

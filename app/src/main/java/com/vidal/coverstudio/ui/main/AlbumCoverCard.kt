@@ -426,7 +426,6 @@ private fun CoverCardContent(
     }
     LaunchedEffect(phase) { if (phase != CardPhase.OPTIONS) prefsOpen = false }
     BackHandler(enabled = phase == CardPhase.OPTIONS && prefsOpen) { prefsOpen = false }
-    val shownReport = rememberLastWhile(reportHere != null, reportHere).orEmpty()
     val shownPrefsOpen = rememberLastWhile(phase == CardPhase.OPTIONS, prefsOpen)
     val shownDeleteFiles = rememberLastWhile(phase == CardPhase.DELETE, coverFiles.orEmpty())
     val shownPickCandidates = rememberLastWhile(phase == CardPhase.PICK, staticCandidates)
@@ -446,12 +445,13 @@ private fun CoverCardContent(
     ) {
         // The report is its own card above this one and stays until closed; the card below
         // goes back to its options, ready for another download
-        val failed = shownReport.any { it.kind == ReportKind.ERROR }
+        val report = reportHere.orEmpty()
+        val failed = report.any { it.kind == ReportKind.ERROR }
         FloatingReportCard(
             visible = reportHere != null,
             title = if (failed) "Download failed" else "Cover saved",
             subtitle = album.albumName,
-            entries = shownReport,
+            entries = report,
             covers = covers,
             onClose = { CoverDownloadManager.clearOutcome() },
             reportKey = taskState.runId,
@@ -808,7 +808,6 @@ private fun AnimatedPreferencesSection(
     onSelectTall: (Boolean) -> Unit,
     onRetry: () -> Unit,
 ) {
-    val colors = MaterialTheme.colorScheme
     val aspectChoices = remember(result) {
         if (result == null) {
             listOf(false to "Square", true to "Tall")
@@ -829,34 +828,16 @@ private fun AnimatedPreferencesSection(
             exit = AppMotion.shrinkVertical(Alignment.Top),
         ) {
             Column(Modifier.fillMaxWidth()) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    val statusText = when {
+                CardStatusRow(
+                    text = when {
                         waitingManualPick -> "Waiting for your pick on Music Hoarders…"
                         loading -> "Searching artwork.m8tec.top…"
                         manualOnly -> "No automatic match · saves as $fileNameBase.${selectedFormat.ext}"
                         else -> "artwork.m8tec.top · ${variants.size} qualities"
-                    }
-                    Text(
-                        statusText,
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
-                        color = colors.onSurfaceVariant,
-                        modifier = Modifier.weight(1f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    AnimatedVisibility(
-                        visible = !loading && !noAnimated && !waitingManualPick && (result == null || (!result.hasSquare && !result.hasTall)),
-                        enter = fadeIn(tween(150)),
-                        exit = fadeOut(tween(100)),
-                    ) {
-                        FilledTonalButton(
-                            onClick = onRetry,
-                            shapes = ButtonDefaults.shapes(shape = CircleShape),
-                            contentPadding = PaddingValues(horizontal = 12.dp),
-                            modifier = Modifier.height(30.dp),
-                        ) { Text("Retry", style = MaterialTheme.typography.labelSmall) }
-                    }
-                }
+                    },
+                    showRetry = !loading && !noAnimated && !waitingManualPick && (result == null || (!result.hasSquare && !result.hasTall)),
+                    onRetry = onRetry,
+                )
                 Spacer(Modifier.height(10.dp))
             }
         }
@@ -932,7 +913,6 @@ private fun StaticPreferencesSection(
     onSelectFormat: (StaticFormat) -> Unit,
     onRetry: () -> Unit,
 ) {
-    val colors = MaterialTheme.colorScheme
     val surfaces = LocalAppSurfaces.current
     val needsAttention = loading || candidates.isEmpty()
 
@@ -943,34 +923,16 @@ private fun StaticPreferencesSection(
             exit = AppMotion.shrinkVertical(Alignment.Top),
         ) {
             Column(Modifier.fillMaxWidth()) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    val statusText = when {
+                CardStatusRow(
+                    text = when {
                         loading && withCoverArtArchive -> "Searching iTunes, Deezer & Cover Art Archive…"
                         loading -> "Searching iTunes & Deezer…"
                         candidates.isEmpty() -> "No static cover found"
                         else -> "Select source:"
-                    }
-                    Text(
-                        statusText,
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
-                        color = colors.onSurfaceVariant,
-                        modifier = Modifier.weight(1f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    AnimatedVisibility(
-                        visible = !loading && candidates.isEmpty(),
-                        enter = fadeIn(tween(150)),
-                        exit = fadeOut(tween(100)),
-                    ) {
-                        FilledTonalButton(
-                            onClick = onRetry,
-                            shapes = ButtonDefaults.shapes(shape = CircleShape),
-                            contentPadding = PaddingValues(horizontal = 12.dp),
-                            modifier = Modifier.height(30.dp),
-                        ) { Text("Retry", style = MaterialTheme.typography.labelSmall) }
-                    }
-                }
+                    },
+                    showRetry = !loading && candidates.isEmpty(),
+                    onRetry = onRetry,
+                )
                 if (!showPickers) {
                     Spacer(Modifier.height(10.dp))
                 }
@@ -1393,12 +1355,7 @@ private fun boundsOf(bytes: ByteArray): Pair<Int, Int>? {
 /** Downloads the small preview image (500–600 px) and decodes it at about 360 px or more. */
 private fun loadPickThumb(url: String, label: String): ImageBitmap? {
     val bytes = runCatching { Net.getBytes(url, label = label) }.getOrNull() ?: return null
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-    var sample = 1
-    while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 360) sample *= 2
-    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
-        ?.asImageBitmap()
+    return CoverFiles.decodeSampled(bytes, 360)?.asImageBitmap()
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -1445,43 +1402,92 @@ private fun PickCell(
         color = surfaces.inset,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(Modifier.padding(6.dp)) {
-            val thumb = thumbs[previewKey]
-            val thumbAlphaState = animateFloatAsState(if (thumb != null) 1f else 0f, tween(180), label = "pick thumb fade")
-            Box(
-                Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(13.dp)).background(surfaces.card),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (!thumbLoaded) {
-                    LoadingIndicator(modifier = Modifier.size(36.dp))
-                } else if (thumb == null) {
-                    Icon(painterResource(R.drawable.ic_image), contentDescription = null, tint = colors.onSurfaceVariant)
-                }
-                if (thumb != null) {
-                    Image(
-                        thumb,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize().graphicsLayer { alpha = thumbAlphaState.value },
-                    )
-                }
-            }
-            Text(
-                sizeLabel,
-                style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
-                color = colors.onSurface,
-                maxLines = 1,
-                modifier = Modifier.padding(start = 4.dp, top = 6.dp, end = 4.dp),
-            )
-            Text(
-                cand.source.label + if (cand.title.isNotBlank()) "  ·  ${cand.title}" else "",
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                color = colors.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 2.dp),
-            )
+        PickCellContent(
+            loaded = thumbLoaded,
+            thumb = thumbs[previewKey],
+            sizeLabel = sizeLabel,
+            sizeColor = colors.onSurface,
+            source = cand.source.label + if (cand.title.isNotBlank()) "  ·  ${cand.title}" else "",
+            sourceColor = colors.onSurfaceVariant,
+        )
+    }
+}
+
+/** Status line above a section's pickers, with a Retry button when the search came back empty. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun CardStatusRow(text: String, showRetry: Boolean, onRetry: () -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text,
+            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        AnimatedVisibility(
+            visible = showRetry,
+            enter = fadeIn(tween(150)),
+            exit = fadeOut(tween(100)),
+        ) {
+            FilledTonalButton(
+                onClick = onRetry,
+                shapes = ButtonDefaults.shapes(shape = CircleShape),
+                contentPadding = PaddingValues(horizontal = 12.dp),
+                modifier = Modifier.height(30.dp),
+            ) { Text("Retry", style = MaterialTheme.typography.labelSmall) }
         }
+    }
+}
+
+/** Inside of a pick-grid cell: square thumbnail, size line and source line. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun PickCellContent(
+    loaded: Boolean,
+    thumb: ImageBitmap?,
+    sizeLabel: String,
+    sizeColor: Color,
+    source: String,
+    sourceColor: Color,
+) {
+    val surfaces = LocalAppSurfaces.current
+    Column(Modifier.padding(6.dp)) {
+        val thumbAlphaState = animateFloatAsState(if (thumb != null) 1f else 0f, tween(180), label = "pick thumb fade")
+        Box(
+            Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(13.dp)).background(surfaces.card),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (!loaded) {
+                LoadingIndicator(modifier = Modifier.size(36.dp))
+            } else if (thumb == null) {
+                Icon(painterResource(R.drawable.ic_image), contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (thumb != null) {
+                Image(
+                    thumb,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize().graphicsLayer { alpha = thumbAlphaState.value },
+                )
+            }
+        }
+        Text(
+            sizeLabel,
+            style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
+            color = sizeColor,
+            maxLines = 1,
+            modifier = Modifier.padding(start = 4.dp, top = 6.dp, end = 4.dp),
+        )
+        Text(
+            source,
+            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+            color = sourceColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 2.dp),
+        )
     }
 }
 
@@ -1510,8 +1516,6 @@ private fun loadCurrentCover(ctx: android.content.Context, t: Track): CurrentCov
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun CurrentPickCell(track: Track) {
-    val colors = MaterialTheme.colorScheme
-    val surfaces = LocalAppSurfaces.current
     val tones = LocalAppTones.current
     val ctx = LocalContext.current
     val cover by produceState<CurrentCover?>(initialValue = null, track.tree, track.staticCoverId) {
@@ -1528,43 +1532,14 @@ private fun CurrentPickCell(track: Track) {
         color = tones.infoContainer,
         modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Current cover, $sizeLabel" },
     ) {
-        Column(Modifier.padding(6.dp)) {
-            val thumb = loaded?.thumb
-            val thumbAlphaState = animateFloatAsState(if (thumb != null) 1f else 0f, tween(180), label = "current thumb fade")
-            Box(
-                Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(13.dp)).background(surfaces.card),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (loaded == null) {
-                    LoadingIndicator(modifier = Modifier.size(36.dp))
-                } else if (thumb == null) {
-                    Icon(painterResource(R.drawable.ic_image), contentDescription = null, tint = colors.onSurfaceVariant)
-                }
-                if (thumb != null) {
-                    Image(
-                        thumb,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize().graphicsLayer { alpha = thumbAlphaState.value },
-                    )
-                }
-            }
-            Text(
-                sizeLabel,
-                style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
-                color = tones.info,
-                maxLines = 1,
-                modifier = Modifier.padding(start = 4.dp, top = 6.dp, end = 4.dp),
-            )
-            Text(
-                "Current",
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                color = tones.info.copy(alpha = 0.8f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 2.dp),
-            )
-        }
+        PickCellContent(
+            loaded = loaded != null,
+            thumb = loaded?.thumb,
+            sizeLabel = sizeLabel,
+            sizeColor = tones.info,
+            source = "Current",
+            sourceColor = tones.info.copy(alpha = 0.8f),
+        )
     }
 }
 
