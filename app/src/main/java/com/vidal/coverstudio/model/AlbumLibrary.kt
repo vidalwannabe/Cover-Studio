@@ -48,7 +48,7 @@ class AlbumLibrary {
 
     @Volatile var parentFilter: Filter? = Filter.ALL
         private set
-    /** Format chips moved to the bottom row. They add up: an album matches if it has any of them. */
+    /** Format chips moved to the bottom row. They narrow together: an album matches if it has all of them. */
     @Volatile var formatFilters: List<String> = emptyList()
         private set
     @Volatile var query: String = ""
@@ -126,19 +126,26 @@ class AlbumLibrary {
         true
     }
 
-    /** Parent chips apply one at a time and clear the format chips. */
-    fun setParentFilter(f: Filter?): Boolean = synchronized(lock) {
-        if (f?.key == parentFilter?.key && formatFilters.isEmpty()) return@synchronized false
+    /**
+     * Parent chips apply one at a time. A stackable parent (Animated, Static, Animated unavailable)
+     * keeps the format chips; the others clear them. [keepFormats] keeps them anyway, for when a
+     * stackable parent is turned off.
+     */
+    fun setParentFilter(f: Filter?, keepFormats: Boolean = f?.stackable == true): Boolean = synchronized(lock) {
+        if (f?.key == parentFilter?.key && (formatFilters.isEmpty() || keepFormats)) return@synchronized false
         parentFilter = f
-        formatFilters = emptyList()
+        if (!keepFormats) formatFilters = emptyList()
         refreshSnapLocked()
         true
     }
 
-    /** Adds or removes a format chip. Format chips filter the whole library, so the parent goes back to All. */
+    /**
+     * Adds or removes a format chip. Format chips stack on a stackable parent; with any other
+     * parent they filter the whole library, so the parent goes back to All.
+     */
     fun toggleFormatFilter(fmt: String): Boolean = synchronized(lock) {
         formatFilters = if (fmt in formatFilters) formatFilters - fmt else formatFilters + fmt
-        parentFilter = Filter.ALL
+        if (parentFilter?.stackable != true) parentFilter = Filter.ALL
         refreshSnapLocked()
         true
     }
@@ -185,7 +192,9 @@ class AlbumLibrary {
      * Computes album counts for the parent chips and the format chips, both against the
      * query-filtered library. Chosen format chips narrow together (AND), so each format chip
      * counts the albums that have that format and every chosen one; a chip that would leave the
-     * list empty gets 0 and drops out of the top row.
+     * list empty gets 0 and drops out of the top row. Format chips stack on stackable parents, so
+     * those parents count only albums with every chosen format, and while one is picked the format
+     * chips count only its albums.
      */
     private fun countsLocked(all: List<Track>, parents: List<Filter>): FilterCounts {
         val parentCounts = IntArray(parents.size)
@@ -193,15 +202,18 @@ class AlbumLibrary {
         val hasQuery = normQuery.isNotEmpty()
         val formatMap = LinkedHashMap<String, Int>()
         val chosen = formatFilters
+        val stackParent = parentFilter?.takeIf { it.stackable }
         for (tracks in byAlbum.values) {
             if (hasQuery && !matchesQueryAlbumLocked(tracks)) continue
-            for (i in parents.indices) {
-                if (parents[i].testAlbum(tracks)) parentCounts[i]++
-            }
             val fmts = Filter.formatsOf(tracks)
             val hasChosen = chosen.all { it in fmts }
+            for (i in parents.indices) {
+                val p = parents[i]
+                if ((!p.stackable || hasChosen) && p.testAlbum(tracks)) parentCounts[i]++
+            }
+            val counted = hasChosen && (stackParent == null || stackParent.testAlbum(tracks))
             for (fmt in fmts) {
-                formatMap[fmt] = (formatMap[fmt] ?: 0) + if (hasChosen) 1 else 0
+                formatMap[fmt] = (formatMap[fmt] ?: 0) + if (counted) 1 else 0
             }
         }
         // Chips in the bottom row stay even when the search leaves them without albums
@@ -412,11 +424,14 @@ class FilterCounts(val parentCounts: IntArray, val formatChips: List<FormatChip>
 
 /**
  * A parent chip of the library list. Parent chips apply one at a time; the format chips beside
- * them narrow the list together, AND ([AlbumLibrary.formatFilters]).
+ * them narrow the list together, AND ([AlbumLibrary.formatFilters]). Format chips stack on a
+ * [stackable] parent. A [trailing] parent sits after the format chips, at the end of the row.
  */
 class Filter(
     val key: String,
     val label: String,
+    val stackable: Boolean = false,
+    val trailing: Boolean = false,
     val testAlbum: (List<Track>) -> Boolean,
 ) {
     companion object {
@@ -431,8 +446,17 @@ class Filter(
         val ANIMATED_AVAILABLE = Filter("available", "Available") { tracks ->
             tracks.none { it.hasAnimatedCover } && animStatus(tracks) == true
         }
+        /** Albums with animated artwork saved. */
+        val ANIMATED = Filter("animated", "Animated", stackable = true) { tracks -> tracks.any { it.hasAnimatedCover } }
+        /** Albums with a static cover saved. */
+        val STATIC = Filter("static", "Static", stackable = true) { tracks -> tracks.any { it.hasStaticCover } }
+        /** Albums checked on artwork.m8tec.top with no animated artwork there. */
+        val ANIMATED_UNAVAILABLE = Filter("unavailable", "Animated unavailable", stackable = true, trailing = true) { tracks ->
+            tracks.none { it.hasAnimatedCover } && animStatus(tracks) == false
+        }
 
-        val PARENTS = listOf(ALL, ANIMATED_AVAILABLE)
+        // New chips go at the end so the indexes of the older ones stay the same
+        val PARENTS = listOf(ALL, ANIMATED_AVAILABLE, ANIMATED, STATIC, ANIMATED_UNAVAILABLE)
 
         /** Cover file formats saved for the album, animated and static. */
         fun formatsOf(tracks: List<Track>): Set<String> = buildSet {
@@ -446,7 +470,7 @@ class Filter(
             tracks.any { it.animatedCoverFormat == formatKey || it.staticCoverFormat == formatKey }
 
         /** Keys of the chips that depend on [AnimatedAvailability], refreshed when it changes. */
-        val AVAILABILITY_KEYS = setOf(ANIMATED_AVAILABLE.key)
+        val AVAILABILITY_KEYS = setOf(ANIMATED_AVAILABLE.key, ANIMATED_UNAVAILABLE.key)
 
         private val FORMAT_ORDER = listOf("mp4", "webp", "jpg", "png")
 

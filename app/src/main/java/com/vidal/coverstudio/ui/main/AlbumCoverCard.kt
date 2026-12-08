@@ -124,6 +124,7 @@ import com.vidal.coverstudio.ui.components.SegmentedTwoOptionBar
 import com.vidal.coverstudio.ui.theme.AppMotion
 import com.vidal.coverstudio.ui.theme.Appearance
 import com.vidal.coverstudio.ui.theme.LocalAppSurfaces
+import com.vidal.coverstudio.ui.theme.LocalAppTones
 import com.vidal.coverstudio.ui.theme.isDarkSync
 import com.vidal.coverstudio.ui.theme.rememberLastWhile
 import com.vidal.coverstudio.util.AppPrefs
@@ -293,12 +294,15 @@ private fun CoverCardContent(
     val defaultAnimQual = rememberPref(prefs) { AppPrefs.animQuality(this) }
     val defaultAnimFmt = rememberPref(prefs) { AppPrefs.animFormat(this) }
 
-    val enabledStaticSources = remember { StaticSource.entries.toSet() }
     val defaultStaticName = rememberPref(prefs) { AppPrefs.staticName(this) }
     val defaultStaticQual = rememberPref(prefs) { AppPrefs.staticQuality(this) }
     val defaultStaticFmt = rememberPref(prefs) { AppPrefs.staticFormat(this) }
     // Settings > Static cover: Cover Art Archive in "Pick a cover" (more results, slower)
     val caaOnPick = rememberPref(prefs) { AppPrefs.staticCaaPick(this) }
+    // With the setting off, the card doesn't query Cover Art Archive at all
+    val enabledStaticSources = remember(caaOnPick) {
+        if (caaOnPick) StaticSource.entries.toSet() else StaticSource.entries.toSet() - StaticSource.COVER_ART_ARCHIVE
+    }
     var picking by remember(album.key) { mutableStateOf(false) }
     var prefsOpen by remember(album.key) { mutableStateOf(false) }
     DisposableEffect(album.key) { onDispose { StaticPrefetch.clear() } }
@@ -438,11 +442,7 @@ private fun CoverCardContent(
     val shownReport = rememberLastWhile(reportHere != null, reportHere).orEmpty()
     val shownPrefsOpen = rememberLastWhile(phase == CardPhase.OPTIONS, prefsOpen)
     val shownDeleteFiles = rememberLastWhile(phase == CardPhase.DELETE, coverFiles.orEmpty())
-    // "Pick a cover" leaves Cover Art Archive out unless it's on in Settings; Download still uses it
-    val pickCandidates = remember(staticCandidates, caaOnPick) {
-        if (caaOnPick) staticCandidates else staticCandidates.filter { it.source != StaticSource.COVER_ART_ARCHIVE }
-    }
-    val shownPickCandidates = rememberLastWhile(phase == CardPhase.PICK, pickCandidates)
+    val shownPickCandidates = rememberLastWhile(phase == CardPhase.PICK, staticCandidates)
     // As in TTML Studio, the whole card turns into the progress view while a cover downloads
     val cardBg by animateColorAsState(
         if (phase == CardPhase.PROGRESS) colors.primaryContainer else surfaces.dock,
@@ -531,6 +531,7 @@ private fun CoverCardContent(
                     CardPhase.PICK -> Column(Modifier.fillMaxWidth().padding(start = 16.dp, top = 16.dp, end = 16.dp)) {
                         StaticPickGrid(
                             candidates = shownPickCandidates,
+                            current = album.tracks.firstOrNull { it.staticCoverId != null },
                             quality = selectedStaticQuality,
                             format = selectedStaticFormat,
                             fileNameBase = defaultStaticName,
@@ -609,7 +610,8 @@ private fun CoverCardContent(
                         AnimatedContent(
                             targetState = mode,
                             transitionSpec = {
-                                (fadeIn(tween(150)) togetherWith fadeOut(tween(110)))
+                                // Sub-panel swap: the old panel leaves first, then the new one fades in
+                                (fadeIn(tween(140, delayMillis = 40)) togetherWith fadeOut(tween(80)))
                                     .using(AppMotion.panelSizeTransform())
                             },
                             contentAlignment = Alignment.TopCenter,
@@ -654,6 +656,7 @@ private fun CoverCardContent(
                                     selectedQuality = selectedStaticQuality,
                                     selectedFormat = selectedStaticFormat,
                                     busy = isDownloadingThis,
+                                    withCoverArtArchive = caaOnPick,
                                     onSelectCandidate = { selectedStaticCandidate = it },
                                     onSelectQuality = { selectedStaticQuality = it },
                                     onSelectFormat = { selectedStaticFormat = it },
@@ -937,6 +940,7 @@ private fun StaticPreferencesSection(
     selectedQuality: StaticQuality,
     selectedFormat: StaticFormat,
     busy: Boolean,
+    withCoverArtArchive: Boolean,
     onSelectCandidate: (StaticCoverCandidate) -> Unit,
     onSelectQuality: (StaticQuality) -> Unit,
     onSelectFormat: (StaticFormat) -> Unit,
@@ -955,7 +959,8 @@ private fun StaticPreferencesSection(
             Column(Modifier.fillMaxWidth()) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     val statusText = when {
-                        loading -> "Searching iTunes, Deezer & Cover Art Archive…"
+                        loading && withCoverArtArchive -> "Searching iTunes, Deezer & Cover Art Archive…"
+                        loading -> "Searching iTunes & Deezer…"
                         candidates.isEmpty() -> "No static cover found"
                         else -> "Select source:"
                     }
@@ -1258,6 +1263,7 @@ private fun CancelDownloadButton(onCancel: () -> Unit) {
 @Composable
 private fun StaticPickGrid(
     candidates: List<StaticCoverCandidate>,
+    current: Track?,
     quality: StaticQuality,
     format: StaticFormat,
     fileNameBase: String,
@@ -1289,7 +1295,7 @@ private fun StaticPickGrid(
         }
         Spacer(Modifier.height(10.dp))
         // The last row rests as far up as the card's side inset
-        StaticPickGridBody(candidates, quality, onPick, bottomPadding = 16.dp)
+        StaticPickGridBody(candidates, quality, onPick, bottomPadding = 16.dp, current = current)
     }
 }
 
@@ -1308,6 +1314,8 @@ internal fun StaticPickGridBody(
     onPick: (StaticCoverCandidate) -> Unit,
     maxHeightFraction: Float = 0.6f,
     bottomPadding: Dp = 0.dp,
+    /** A track holding the album's current static cover; it shows first, set apart from the results. */
+    current: Track? = null,
 ) {
     val maxH = LocalConfiguration.current.screenHeightDp.dp * maxHeightFraction
     val sizes by produceState<Map<String, PickSize>?>(initialValue = null, candidates, quality) {
@@ -1353,6 +1361,9 @@ internal fun StaticPickGridBody(
         contentPadding = PaddingValues(bottom = bottomPadding),
         modifier = Modifier.fillMaxWidth().heightIn(max = maxH),
     ) {
+        if (current != null) {
+            item(key = "current") { CurrentPickCell(current) }
+        }
         items(ordered, key = { it.urlFor(StaticQuality.ORIGINAL) }) { cand ->
             PickCell(cand, quality, loaded[cand.urlFor(quality)] ?: PickSize.UNREACHABLE, thumbs, onPick)
         }
@@ -1480,6 +1491,89 @@ private fun PickCell(
                 cand.source.label + if (cand.title.isNotBlank()) "  ·  ${cand.title}" else "",
                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                 color = colors.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 2.dp),
+            )
+        }
+    }
+}
+
+/** The album's static cover already saved in its folder, read from the file itself. */
+private class CurrentCover(val thumb: ImageBitmap?, val width: Int, val height: Int)
+
+private fun loadCurrentCover(ctx: android.content.Context, t: Track): CurrentCover {
+    val id = t.staticCoverId ?: return CurrentCover(null, 0, 0)
+    val uri = DocumentsContract.buildDocumentUriUsingTree(t.tree, id)
+    val resolver = ctx.contentResolver
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    runCatching { resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) } }
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return CurrentCover(null, t.staticCoverWidth, t.staticCoverHeight)
+    var sample = 1
+    while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 360) sample *= 2
+    val bmp = runCatching {
+        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample }) }
+    }.getOrNull()
+    return CurrentCover(bmp?.asImageBitmap(), bounds.outWidth, bounds.outHeight)
+}
+
+/**
+ * First cell of the pick grid: the cover the album has now, so the results can be compared with
+ * it. A different card color sets it apart, and its source reads "Current". It isn't a pick.
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun CurrentPickCell(track: Track) {
+    val colors = MaterialTheme.colorScheme
+    val surfaces = LocalAppSurfaces.current
+    val tones = LocalAppTones.current
+    val ctx = LocalContext.current
+    val cover by produceState<CurrentCover?>(initialValue = null, track.tree, track.staticCoverId) {
+        value = withContext(Dispatchers.IO) { loadCurrentCover(ctx, track) }
+    }
+    val loaded = cover
+    val sizeLabel = when {
+        loaded == null -> ""
+        loaded.width > 0 && loaded.height > 0 -> "${loaded.width}×${loaded.height}"
+        else -> "Size unknown"
+    }
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = tones.infoContainer,
+        modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Current cover, $sizeLabel" },
+    ) {
+        Column(Modifier.padding(6.dp)) {
+            val thumb = loaded?.thumb
+            val thumbAlphaState = animateFloatAsState(if (thumb != null) 1f else 0f, tween(180), label = "current thumb fade")
+            Box(
+                Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(13.dp)).background(surfaces.card),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (loaded == null) {
+                    LoadingIndicator(modifier = Modifier.size(36.dp))
+                } else if (thumb == null) {
+                    Icon(painterResource(R.drawable.ic_image), contentDescription = null, tint = colors.onSurfaceVariant)
+                }
+                if (thumb != null) {
+                    Image(
+                        thumb,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize().graphicsLayer { alpha = thumbAlphaState.value },
+                    )
+                }
+            }
+            Text(
+                sizeLabel,
+                style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
+                color = tones.info,
+                maxLines = 1,
+                modifier = Modifier.padding(start = 4.dp, top = 6.dp, end = 4.dp),
+            )
+            Text(
+                "Current",
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                color = tones.info.copy(alpha = 0.8f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 2.dp),

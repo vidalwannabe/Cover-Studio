@@ -897,12 +897,13 @@ private fun BatchPickPanel(
         Spacer(Modifier.height(10.dp))
         // Keyed by album so the grid scrolls back to the top for each new album
         key(pick.album.key) {
+            val current = remember(pick.album) { pick.album.tracks.firstOrNull { it.staticCoverId != null } }
             if (stretched) {
                 Box(Modifier.fillMaxWidth().weight(1f)) {
-                    StaticPickGridBody(pick.candidates, quality, onPick, maxHeightFraction = 2f)
+                    StaticPickGridBody(pick.candidates, quality, onPick, maxHeightFraction = 2f, current = current)
                 }
             } else {
-                StaticPickGridBody(pick.candidates, quality, onPick, maxHeightFraction = 0.5f)
+                StaticPickGridBody(pick.candidates, quality, onPick, maxHeightFraction = 0.5f, current = current)
             }
         }
         Spacer(Modifier.height(10.dp))

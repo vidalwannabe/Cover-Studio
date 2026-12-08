@@ -52,10 +52,13 @@ class AlbumLibraryTest {
             assertEquals("Album Four", tree[2].row.tracks.first().albumName)
             assertEquals("Album One", tree[3].row.tracks.first().albumName)
 
-            // Filter.PARENTS order: ALL, ANIMATED_AVAILABLE
-            assertEquals(2, counts.parentCounts.size)
+            // Filter.PARENTS order: ALL, ANIMATED_AVAILABLE, ANIMATED, STATIC, ANIMATED_UNAVAILABLE
+            assertEquals(5, counts.parentCounts.size)
             assertEquals(4, counts.parentCounts[0]) // All = 4
             assertEquals(1, counts.parentCounts[1]) // Available = 1 (staticAvail)
+            assertEquals(2, counts.parentCounts[2]) // Animated = 2 (both, animOnly)
+            assertEquals(2, counts.parentCounts[3]) // Static = 2 (both, staticAvail)
+            assertEquals(0, counts.parentCounts[4]) // Animated unavailable = 0
             assertEquals(listOf("mp4", "webp", "jpg", "png"), counts.formatChips.map { it.key })
 
             lib.setSort(Sort.ALBUM, asc = true)
@@ -150,6 +153,73 @@ class AlbumLibraryTest {
             assertTrue(lib.setParentFilter(null))
             assertTrue(lib.formatFilters.isEmpty())
             assertFalse(lib.setParentFilter(null))
+        } finally {
+            AnimatedAvailability.clear()
+        }
+    }
+
+    @Test
+    fun formatChipsStackOnAnimatedStaticAndUnavailable() {
+        val uri = TestUri("content://test/tree")
+        val bothMp4Jpg = Track(
+            uri, "d1", "t1", "01.flac", "A  ·  Both Mp4 Jpg",
+            staticCoverId = "c1", staticCoverName = "cover.jpg",
+            animatedCoverId = "a1", animatedCoverName = "cover.mp4",
+        )
+        val animWebp = Track(
+            uri, "d2", "t2", "01.flac", "B  ·  Anim Webp",
+            animatedCoverId = "a2", animatedCoverName = "cover.webp",
+        )
+        val staticPng = Track(
+            uri, "d3", "t3", "01.flac", "C  ·  Static Png",
+            staticCoverId = "c3", staticCoverName = "cover.png",
+        )
+        val availJpg = Track(
+            uri, "d4", "t4", "01.flac", "D  ·  Avail Jpg",
+            staticCoverId = "c4", staticCoverName = "cover.jpg",
+        )
+        val tracks = listOf(bothMp4Jpg, animWebp, staticPng, availJpg)
+        AnimatedAvailability.markAvailable(AlbumLibrary.allAlbums(listOf(availJpg)).first())
+        AnimatedAvailability.markMissing(AlbumLibrary.allAlbums(listOf(staticPng)).first())
+
+        try {
+            val lib = AlbumLibrary()
+            lib.setSort(Sort.ALBUM, asc = true)
+            fun shown() = AlbumLibrary.visibleAlbums(lib.buildTree(tracks)).map { it.albumName }
+
+            // With Static picked, format chips count only albums with a static cover
+            assertTrue(lib.setParentFilter(Filter.STATIC))
+            assertEquals(listOf("Avail Jpg", "Both Mp4 Jpg", "Static Png"), shown())
+            var counts = lib.counts(tracks)
+            assertEquals(listOf("mp4" to 1, "webp" to 0, "jpg" to 2, "png" to 1), counts.formatChips.map { it.key to it.count })
+
+            // A format chip stacks on Static, which stays picked
+            assertTrue(lib.toggleFormatFilter("jpg"))
+            assertEquals(Filter.STATIC, lib.parentFilter)
+            assertEquals(listOf("Avail Jpg", "Both Mp4 Jpg"), shown())
+            counts = lib.counts(tracks)
+            assertEquals(1, counts.parentCounts[2]) // Animated with JPG: Both Mp4 Jpg
+            assertEquals(2, counts.parentCounts[3]) // Static with JPG
+            assertEquals(0, counts.parentCounts[4]) // Animated unavailable with JPG
+
+            // Switching to another stackable parent keeps the format chips
+            assertTrue(lib.setParentFilter(Filter.ANIMATED))
+            assertEquals(listOf("jpg"), lib.formatFilters)
+            assertEquals(listOf("Both Mp4 Jpg"), shown())
+
+            // Turning it off keeps them too
+            assertTrue(lib.setParentFilter(Filter.ALL, keepFormats = true))
+            assertEquals(listOf("jpg"), lib.formatFilters)
+            assertEquals(listOf("Avail Jpg", "Both Mp4 Jpg"), shown())
+
+            // A parent that doesn't stack clears them
+            assertTrue(lib.setParentFilter(Filter.ANIMATED_AVAILABLE))
+            assertTrue(lib.formatFilters.isEmpty())
+            assertTrue(lib.setParentFilter(Filter.ANIMATED_UNAVAILABLE))
+            assertEquals(listOf("Static Png"), shown())
+            assertTrue(lib.toggleFormatFilter("png"))
+            assertEquals(Filter.ANIMATED_UNAVAILABLE, lib.parentFilter)
+            assertEquals(listOf("Static Png"), shown())
         } finally {
             AnimatedAvailability.clear()
         }

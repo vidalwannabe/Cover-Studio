@@ -17,6 +17,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -62,10 +63,12 @@ import com.vidal.coverstudio.ui.theme.rememberLastWhile
 import java.text.NumberFormat
 
 /**
- * Home page filter chips. Parent chips (All, Available) apply one at a time. Format chips sit
- * beside them and, when tapped, move down to the row below, where they narrow together: the
- * list shows albums with every chosen format. Same motion as TTML Studio: the chip shrinks out of the
- * top row while the bottom row expands, and tapping it again sends it back up.
+ * Home page filter chips. Parent chips (All, Available, Animated, Static, and Animated unavailable
+ * at the end of the row) apply one at a time. Format chips sit beside them and, when tapped, move
+ * down to the row below, where they narrow together: the list shows albums with every chosen
+ * format. Format chips stack on Animated, Static and Animated unavailable, which stay picked.
+ * Same motion as TTML Studio: the chip shrinks out of the top row while the bottom row expands,
+ * and tapping it again sends it back up.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -114,6 +117,10 @@ internal fun FilterChipRows(
 
     val chipEnter = expandHorizontally(AppMotion.ChipRowSpec, expandFrom = Alignment.Start) + fadeIn(tween(120))
     val chipExit = shrinkHorizontally(AppMotion.ChipRowSpec, shrinkTowards = Alignment.Start) + fadeOut(tween(90))
+    val parentEnter = if (instantHideShow) EnterTransition.None else chipEnter
+    val parentExit = if (instantHideShow) ExitTransition.None else chipExit
+    // With format chips in use, only a parent they stack on shows as picked
+    fun parentSelected(f: Filter) = (!showBottom || f.stackable) && selectedParent?.key == f.key
 
     CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
         Column(Modifier.fillMaxWidth()) {
@@ -130,23 +137,19 @@ internal fun FilterChipRows(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     for ((i, f) in parents.withIndex()) {
+                        if (f.trailing) continue
                         key(f.key) {
-                            AnimatedVisibility(
+                            ParentChip(
+                                filter = f,
+                                count = parentCounts.getOrElse(i) { 0 },
                                 visible = parentVisible(i, f),
-                                enter = if (instantHideShow) EnterTransition.None else chipEnter,
-                                exit = if (instantHideShow) ExitTransition.None else chipExit,
-                            ) {
-                                ChipItem(
-                                    label = f.label,
-                                    count = parentCounts.getOrElse(i) { 0 },
-                                    // With format chips in use, no parent chip shows as picked
-                                    selected = !showBottom && selectedParent?.key == f.key,
-                                    countAlpha = { countFade.value },
-                                    nf = nf,
-                                    onClick = { onToggleParent(f) },
-                                    modifier = Modifier.padding(end = 8.dp),
-                                )
-                            }
+                                selected = parentSelected(f),
+                                enter = parentEnter,
+                                exit = parentExit,
+                                countAlpha = { countFade.value },
+                                nf = nf,
+                                onClick = { onToggleParent(f) },
+                            )
                         }
                     }
                     for (fmt in formatChips) {
@@ -166,6 +169,23 @@ internal fun FilterChipRows(
                                     modifier = Modifier.padding(end = 8.dp),
                                 )
                             }
+                        }
+                    }
+                    // Trailing parents (Animated unavailable) close the row, after every format chip
+                    for ((i, f) in parents.withIndex()) {
+                        if (!f.trailing) continue
+                        key("end:${f.key}") {
+                            ParentChip(
+                                filter = f,
+                                count = parentCounts.getOrElse(i) { 0 },
+                                visible = parentVisible(i, f),
+                                selected = parentSelected(f),
+                                enter = parentEnter,
+                                exit = parentExit,
+                                countAlpha = { countFade.value },
+                                nf = nf,
+                                onClick = { onToggleParent(f) },
+                            )
                         }
                     }
                 }
@@ -206,6 +226,31 @@ internal fun FilterChipRows(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun RowScope.ParentChip(
+    filter: Filter,
+    count: Int,
+    visible: Boolean,
+    selected: Boolean,
+    enter: EnterTransition,
+    exit: ExitTransition,
+    countAlpha: () -> Float,
+    nf: NumberFormat,
+    onClick: () -> Unit,
+) {
+    AnimatedVisibility(visible = visible, enter = enter, exit = exit) {
+        ChipItem(
+            label = filter.label,
+            count = count,
+            selected = selected,
+            countAlpha = countAlpha,
+            nf = nf,
+            onClick = onClick,
+            modifier = Modifier.padding(end = 8.dp),
+        )
     }
 }
 
