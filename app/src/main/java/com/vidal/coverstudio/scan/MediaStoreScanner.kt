@@ -194,16 +194,7 @@ class MediaStoreScanner(private val ctx: Context) {
             if (r.animated == true) {
                 val prio = animNames.indexOf(r.nameLower)
                 if (prio < 0) continue
-                for (b in r.buckets) {
-                    if (prio < b.animatedPriority) {
-                        b.animatedPriority = prio
-                        b.animatedCoverId = "${b.dirId}/${r.name}"
-                        b.animatedCoverName = r.name
-                        b.animatedCoverWidth = r.width
-                        b.animatedCoverHeight = r.height
-                        b.animatedCoverCodec = null
-                    }
-                }
+                offerAnimated(r.buckets, prio, r.name, r.width, r.height, codec = null)
             } else {
                 val prio = staticNames.indexOf(r.nameLower)
                 if (prio < 0) continue
@@ -222,15 +213,20 @@ class MediaStoreScanner(private val ctx: Context) {
         for (r in videos) {
             val prio = animNames.indexOf(r.nameLower)
             if (prio < 0) continue
-            for (b in r.buckets) {
-                if (prio < b.animatedPriority) {
-                    b.animatedPriority = prio
-                    b.animatedCoverId = "${b.dirId}/${r.name}"
-                    b.animatedCoverName = r.name
-                    b.animatedCoverWidth = r.width
-                    b.animatedCoverHeight = r.height
-                    b.animatedCoverCodec = r.codec
-                }
+            offerAnimated(r.buckets, prio, r.name, r.width, r.height, r.codec)
+        }
+    }
+
+    /** Makes this file the animated cover of each bucket that has none with a better name yet. */
+    private fun offerAnimated(buckets: List<Bucket>, prio: Int, name: String, width: Int, height: Int, codec: String?) {
+        for (b in buckets) {
+            if (prio < b.animatedPriority) {
+                b.animatedPriority = prio
+                b.animatedCoverId = "${b.dirId}/$name"
+                b.animatedCoverName = name
+                b.animatedCoverWidth = width
+                b.animatedCoverHeight = height
+                b.animatedCoverCodec = codec
             }
         }
     }

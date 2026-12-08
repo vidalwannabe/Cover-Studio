@@ -185,9 +185,7 @@ object StaticCoverApi {
         // which the search often leaves out; only titles that match once edition tags are removed
         val artistId = runCatching { parseItunesSearchLookup(body, artist, album).fallbackArtistId }.getOrNull()
             ?: return found
-        val lookupUrl = "https://itunes.apple.com/lookup?id=$artistId&entity=album&limit=200"
-        val lookupBody = runCatching { Net.getText(lookupUrl, label = "iTunes", pace = itunesPacer, isCancelled = isCancelled) }
-            .getOrNull() ?: return found
+        val lookupBody = runCatching { fetchArtistAlbumsBody(artistId, isCancelled) }.getOrNull() ?: return found
         val editions = runCatching { parseItunesAll(lookupBody, artist, album, minScore = 2) }.getOrDefault(emptyList())
         return (found + editions)
             .distinctBy { it.urlFor(StaticQuality.ORIGINAL) }
@@ -291,6 +289,13 @@ object StaticCoverApi {
         return ItunesSearchLookup(sorted, fallbackArtistId)
     }
 
+    /** Raw iTunes lookup of an artist's album catalog (up to 200 albums). */
+    private fun fetchArtistAlbumsBody(artistId: Long, isCancelled: () -> Boolean): String? =
+        Net.getText(
+            "https://itunes.apple.com/lookup?id=$artistId&entity=album&limit=200",
+            label = "iTunes", pace = itunesPacer, isCancelled = isCancelled,
+        )
+
     internal fun lookupArtistAlbums(
         artistId: Long,
         isCancelled: () -> Boolean = { false },
@@ -298,9 +303,7 @@ object StaticCoverApi {
         synchronized(artistAlbumsCache) {
             artistAlbumsCache[artistId]?.let { return it }
         }
-        val url = "https://itunes.apple.com/lookup?id=$artistId&entity=album&limit=200"
-        val body = Net.getText(url, label = "iTunes", pace = itunesPacer, isCancelled = isCancelled)
-            ?: return emptyList()
+        val body = fetchArtistAlbumsBody(artistId, isCancelled) ?: return emptyList()
         val parsed = parseArtistCollections(body)
         synchronized(artistAlbumsCache) {
             artistAlbumsCache[artistId] = parsed

@@ -465,31 +465,30 @@ class MainActivity : ComponentActivity() {
         tree = nextTree
     }
 
+    /** Reads the library's filters back into the UI and jumps the list and chips to the top. */
+    private fun onFiltersChanged() {
+        listStateGen++
+        selectedParentFilter = library.parentFilter
+        selectedFormatFilters = library.formatFilters
+        rebuildList()
+        recountChips()
+        listResetTick++
+        chipScrollResetTick++
+    }
+
     private fun toggleParentFilter(f: Filter) {
         val deselect = f.key != Filter.ALL.key && library.parentFilter?.key == f.key
         val next = if (f.key == Filter.ALL.key || deselect) Filter.ALL else f
         // Turning a stackable parent off keeps the format chips stacked on it
         val keepFormats = if (deselect) f.stackable else next.stackable
         if (library.setParentFilter(next, keepFormats)) {
-            listStateGen++
-            selectedParentFilter = library.parentFilter
-            selectedFormatFilters = library.formatFilters
-            rebuildList()
-            recountChips()
-            listResetTick++
-            chipScrollResetTick++
+            onFiltersChanged()
         }
     }
 
     private fun toggleFormatFilter(fmt: String) {
         if (library.toggleFormatFilter(fmt)) {
-            listStateGen++
-            selectedParentFilter = library.parentFilter
-            selectedFormatFilters = library.formatFilters
-            rebuildList()
-            recountChips()
-            listResetTick++
-            chipScrollResetTick++
+            onFiltersChanged()
         }
     }
 
@@ -497,13 +496,7 @@ class MainActivity : ComponentActivity() {
         availabilityIntroDone = true
         if (library.parentFilter?.key != Filter.ANIMATED_AVAILABLE.key || library.formatFilters.isNotEmpty()) {
             library.setParentFilter(Filter.ANIMATED_AVAILABLE)
-            listStateGen++
-            selectedParentFilter = library.parentFilter
-            selectedFormatFilters = library.formatFilters
-            rebuildList()
-            recountChips()
-            listResetTick++
-            chipScrollResetTick++
+            onFiltersChanged()
         }
         selectedAlbum = null
         selectedAlbumKeys = AlbumLibrary.visibleAlbums(tree).mapTo(LinkedHashSet()) { it.key }
@@ -644,13 +637,7 @@ class MainActivity : ComponentActivity() {
                 availabilityIntroDone = true
                 if (checkState.firstCheckPrompt) {
                     library.setParentFilter(Filter.ANIMATED_AVAILABLE)
-                    listStateGen++
-                    selectedParentFilter = library.parentFilter
-                    selectedFormatFilters = library.formatFilters
-                    rebuildList()
-                    recountChips()
-                    listResetTick++
-                    chipScrollResetTick++
+                    onFiltersChanged()
                 } else {
                     checkState.finishedMessage?.let { toast(it) }
                     rebuildList()
