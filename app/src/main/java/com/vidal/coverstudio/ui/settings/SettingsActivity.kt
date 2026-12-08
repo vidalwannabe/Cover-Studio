@@ -12,8 +12,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -101,7 +99,6 @@ import androidx.compose.ui.unit.sp
 import com.vidal.coverstudio.R
 import com.vidal.coverstudio.cover.AnimatedAvailability
 import com.vidal.coverstudio.cover.AvailabilityChecker
-import com.vidal.coverstudio.cover.CoverDownloadManager
 import com.vidal.coverstudio.model.AlbumLibrary
 import com.vidal.coverstudio.model.MusicFolder
 import com.vidal.coverstudio.net.AnimatedFormat

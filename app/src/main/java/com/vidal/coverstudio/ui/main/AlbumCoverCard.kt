@@ -9,7 +9,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
@@ -147,15 +146,6 @@ internal object SessionCoverLookupCache {
     val staticAttempted = ConcurrentHashMap.newKeySet<String>()
 
     fun animatedKey(album: AlbumItem) = "${album.artistName}|${album.albumName}"
-
-    /** Stores what the album-row check found, so the card opens without searching again. */
-    fun rememberAnimated(album: AlbumItem, result: AnimatedArtworkResult) {
-        val k = animatedKey(album)
-        animated[k] = result
-        animatedAttempted += k
-    }
-
-    fun hasAnimatedLookup(album: AlbumItem) = animatedKey(album) in animatedAttempted
 }
 
 /**
@@ -168,7 +158,6 @@ internal object SessionCoverLookupCache {
 @Composable
 internal fun AlbumCoverCard(
     album: AlbumItem?,
-    byTags: Boolean,
     covers: CoverLoader,
     prefs: SharedPreferences,
     taskState: CoverTaskState,
@@ -216,7 +205,6 @@ internal fun AlbumCoverCard(
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
                 CoverCardContent(
                     album = shownAlbum,
-                    byTags = byTags,
                     covers = covers,
                     prefs = prefs,
                     taskState = taskState,
@@ -257,7 +245,6 @@ internal fun AlbumCoverCard(
 @Composable
 private fun CoverCardContent(
     album: AlbumItem,
-    byTags: Boolean,
     covers: CoverLoader,
     prefs: SharedPreferences,
     taskState: CoverTaskState,
@@ -465,7 +452,6 @@ private fun CoverCardContent(
             title = if (failed) "Download failed" else "Cover saved",
             subtitle = album.albumName,
             entries = shownReport,
-            byTags = byTags,
             covers = covers,
             onClose = { CoverDownloadManager.clearOutcome() },
             reportKey = taskState.runId,
@@ -509,7 +495,7 @@ private fun CoverCardContent(
             ) { cardPhase ->
                 when (cardPhase) {
                     CardPhase.PROGRESS -> Column(Modifier.fillMaxWidth().padding(12.dp)) {
-                        CardMiniHeader(album, byTags, covers, colors.onPrimaryContainer)
+                        CardMiniHeader(album, covers, colors.onPrimaryContainer)
                         Spacer(Modifier.height(8.dp))
                         CoverProgressPanel(
                             fraction = taskState.progress,
@@ -543,7 +529,7 @@ private fun CoverCardContent(
                         // Header: thumbnail + album/artist + existing badges + close button
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.size(56.dp).clip(RoundedCornerShape(12.dp)).background(surfaces.inset)) {
-                                TrackCover(album.representative, byTags, covers, size = 56.dp, corner = 12.dp)
+                                TrackCover(album.representative, covers, size = 56.dp, corner = 12.dp)
                                 val bmp = previewBmp
                                 val previewAlphaState = animateFloatAsState(if (bmp != null) 1f else 0f, tween(180), label = "preview fade")
                                 if (bmp != null) {
@@ -1207,10 +1193,10 @@ internal fun PickerDropdownButton(
 
 /** Album thumbnail and names in one compact row, for the progress view. */
 @Composable
-private fun CardMiniHeader(album: AlbumItem, byTags: Boolean, covers: CoverLoader, color: Color) {
+private fun CardMiniHeader(album: AlbumItem, covers: CoverLoader, color: Color) {
     val coverVersion by CoverLoader.version.collectAsState()
     Row(Modifier.fillMaxWidth().padding(start = 6.dp, top = 4.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        TrackCover(album.representative, byTags, covers, size = 40.dp, corner = 10.dp, coverVersion = coverVersion)
+        TrackCover(album.representative, covers, size = 40.dp, corner = 10.dp, coverVersion = coverVersion)
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text(

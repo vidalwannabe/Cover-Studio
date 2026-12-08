@@ -58,7 +58,6 @@ import androidx.compose.ui.unit.sp
 import com.vidal.coverstudio.R
 import com.vidal.coverstudio.cover.CoverLoader
 import com.vidal.coverstudio.cover.ReportEntry
-import com.vidal.coverstudio.cover.ReportKind
 import com.vidal.coverstudio.ui.main.CoverReportContent
 import com.vidal.coverstudio.ui.theme.AppMotion
 import com.vidal.coverstudio.ui.theme.LocalAppSurfaces
@@ -262,11 +261,9 @@ internal fun FloatingReportCard(
     title: String,
     subtitle: String,
     entries: List<ReportEntry>,
-    byTags: Boolean,
     covers: CoverLoader,
     onClose: () -> Unit,
     reportKey: Any? = entries.firstOrNull()?.album?.key,
-    initialOpen: ReportKind? = null,
     running: Boolean = false,
     bottomSpacer: Boolean = true,
     onExpandedChanged: (Boolean) -> Unit = {},
@@ -297,11 +294,9 @@ internal fun FloatingReportCard(
                         title = shownTitle,
                         subtitle = shownSubtitle,
                         entries = shownEntries,
-                        byTags = byTags,
                         covers = covers,
                         onClose = onClose,
                         reportKey = shownReportKey,
-                        initialOpen = initialOpen,
                         running = shownRunning,
                         onExpandedChanged = onExpandedChanged,
                     )
