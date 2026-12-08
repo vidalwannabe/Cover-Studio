@@ -98,6 +98,7 @@ import com.vidal.coverstudio.cover.CoverDeleter
 import com.vidal.coverstudio.cover.CoverDownloadManager
 import com.vidal.coverstudio.cover.CoverLoader
 import com.vidal.coverstudio.cover.CoverTaskState
+import com.vidal.coverstudio.cover.MusicHoardersPicker
 import com.vidal.coverstudio.cover.ReportKind
 import com.vidal.coverstudio.cover.StaticPrefetch
 import com.vidal.coverstudio.model.AlbumItem
@@ -112,18 +113,24 @@ import com.vidal.coverstudio.net.StaticCoverApi
 import com.vidal.coverstudio.net.StaticCoverCandidate
 import com.vidal.coverstudio.net.StaticFormat
 import com.vidal.coverstudio.net.StaticQuality
+import com.vidal.coverstudio.net.StaticSource
 import com.vidal.coverstudio.scan.CoverFiles
 import com.vidal.coverstudio.ui.components.AppDropdownMenu
 import com.vidal.coverstudio.ui.components.FloatingReportCard
 import com.vidal.coverstudio.ui.components.FloatingTogglePill
 import com.vidal.coverstudio.ui.components.SegmentedTwoOptionBar
 import com.vidal.coverstudio.ui.theme.AppMotion
+import com.vidal.coverstudio.ui.theme.Appearance
 import com.vidal.coverstudio.ui.theme.LocalAppSurfaces
+import com.vidal.coverstudio.ui.theme.isDarkSync
 import com.vidal.coverstudio.ui.theme.rememberLastWhile
 import com.vidal.coverstudio.util.AppPrefs
 import com.vidal.coverstudio.util.rememberPref
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 
 private enum class CoverMode { ANIMATED, STATIC }
@@ -186,7 +193,12 @@ internal fun AlbumCoverCard(
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
-                    onClick = { if (!taskState.running) onDismiss() },
+                    onClick = {
+                        if (!taskState.running) {
+                            MusicHoardersPicker.cancel(ctx)
+                            onDismiss()
+                        }
+                    },
                 ),
         )
     }
@@ -205,10 +217,26 @@ internal fun AlbumCoverCard(
                     covers = covers,
                     prefs = prefs,
                     taskState = taskState,
-                    onClose = { if (!taskState.running) onDismiss() },
+                    onClose = {
+                        if (!taskState.running) {
+                            MusicHoardersPicker.cancel(ctx)
+                            onDismiss()
+                        }
+                    },
                     onStartAnimated = { variant, format ->
                         onBeforeDownload()
                         CoverDownloadManager.downloadAnimated(ctx, shownAlbum, variant, format, covers, onDownloadCompleted)
+                    },
+                    onPickAnimatedManually = { format ->
+                        MusicHoardersPicker.start(
+                            ctx = ctx,
+                            album = shownAlbum,
+                            format = format,
+                            darkTheme = Appearance.load(ctx).isDarkSync(ctx),
+                            covers = covers,
+                            onBeforeDownload = onBeforeDownload,
+                            onDownloadCompleted = onDownloadCompleted,
+                        )
                     },
                     onStartStatic = { cand, quality, format ->
                         onBeforeDownload()
@@ -232,6 +260,7 @@ private fun CoverCardContent(
     taskState: CoverTaskState,
     onClose: () -> Unit,
     onStartAnimated: (AnimatedVariant, AnimatedFormat) -> Unit,
+    onPickAnimatedManually: (AnimatedFormat) -> Unit,
     onStartStatic: (StaticCoverCandidate, StaticQuality, StaticFormat) -> Unit,
     onCancelDownload: () -> Unit,
     onCoverFilesSynced: () -> Unit,
@@ -240,11 +269,14 @@ private fun CoverCardContent(
     val colors = MaterialTheme.colorScheme
     val surfaces = LocalAppSurfaces.current
 
-    // Albums known to have no animated artwork open straight on Static, without the mode switch
+    // Albums marked unavailable start on Static, while keeping the Animated tab open for manual picking
     val missingAnimated by AnimatedAvailability.missing.collectAsState()
     val noAnimated = AnimatedAvailability.keyOf(album) in missingAnimated
+    val waitingPickKey by MusicHoardersPicker.waitingAlbumKey.collectAsState()
+    val waitingManualPick = waitingPickKey == album.key
     var mode by remember(album.key) { mutableStateOf(if (noAnimated) CoverMode.STATIC else CoverMode.ANIMATED) }
-    LaunchedEffect(noAnimated) { if (noAnimated) mode = CoverMode.STATIC }
+    // Set once the user picks a tab, so the lookup result doesn't switch it under them
+    var modePicked by remember(album.key) { mutableStateOf(false) }
     var lookupGen by remember(album.key) { mutableIntStateOf(0) }
 
     LaunchedEffect(album.key) {
@@ -254,12 +286,13 @@ private fun CoverCardContent(
         if (changed) onCoverFilesSynced()
     }
 
-    val animEnabled = rememberPref(prefs) { AppPrefs.animEnabled(this) }
+    val defaultAnimName = rememberPref(prefs) { AppPrefs.animName(this) }
     val defaultAnimTall = rememberPref(prefs) { AppPrefs.animTall(this) }
     val defaultAnimQual = rememberPref(prefs) { AppPrefs.animQuality(this) }
     val defaultAnimFmt = rememberPref(prefs) { AppPrefs.animFormat(this) }
 
-    val enabledStaticSources = rememberPref(prefs) { AppPrefs.enabledStaticSources(this) }
+    val enabledStaticSources = remember { StaticSource.entries.toSet() }
+    val defaultStaticName = rememberPref(prefs) { AppPrefs.staticName(this) }
     val defaultStaticQual = rememberPref(prefs) { AppPrefs.staticQuality(this) }
     val defaultStaticFmt = rememberPref(prefs) { AppPrefs.staticFormat(this) }
     var picking by remember(album.key) { mutableStateOf(false) }
@@ -275,8 +308,8 @@ private fun CoverCardContent(
             defaultAnimTall
         }
     }
-    var animLoading by remember(album.key, animEnabled, noAnimated) {
-        mutableStateOf(animEnabled && !noAnimated && cacheKey !in SessionCoverLookupCache.animatedAttempted)
+    var animLoading by remember(album.key, noAnimated) {
+        mutableStateOf(!noAnimated && cacheKey !in SessionCoverLookupCache.animatedAttempted)
     }
     var animResult by remember(album.key) { mutableStateOf(initialAnimResult) }
     var selectedAnimTall by remember(album.key, defaultAnimTall) { mutableStateOf(initialAnimTall) }
@@ -289,11 +322,11 @@ private fun CoverCardContent(
     }
     var selectedAnimFormat by remember(album.key, defaultAnimFmt) { mutableStateOf(defaultAnimFmt) }
 
-    val staticCacheKey = remember(album.key, enabledStaticSources) {
-        "${album.artistName}|${album.albumName}|${enabledStaticSources.joinToString(",") { it.id }}|all"
+    val staticCacheKey = remember(album.key) {
+        "${album.artistName}|${album.albumName}|all"
     }
     var staticLoading by remember(album.key, staticCacheKey) {
-        mutableStateOf(enabledStaticSources.isNotEmpty() && staticCacheKey !in SessionCoverLookupCache.staticAttempted)
+        mutableStateOf(staticCacheKey !in SessionCoverLookupCache.staticAttempted)
     }
     var staticCandidates by remember(album.key, staticCacheKey) {
         mutableStateOf(SessionCoverLookupCache.staticResults[staticCacheKey].orEmpty())
@@ -304,15 +337,18 @@ private fun CoverCardContent(
     var selectedStaticQuality by remember(album.key, defaultStaticQual) { mutableStateOf(defaultStaticQual) }
     var selectedStaticFormat by remember(album.key, defaultStaticFmt) { mutableStateOf(defaultStaticFmt) }
 
-    LaunchedEffect(album.key, lookupGen, animEnabled, noAnimated) {
+    LaunchedEffect(album.key, lookupGen, noAnimated) {
         CoverDownloadManager.clearOutcome()
-        if (animEnabled && !noAnimated && (lookupGen > 0 || cacheKey !in SessionCoverLookupCache.animatedAttempted)) {
+        if (!noAnimated && (lookupGen > 0 || cacheKey !in SessionCoverLookupCache.animatedAttempted)) {
             animLoading = true
             val lookup = withContext(Dispatchers.IO) {
                 ArtworkM8tecApi.lookup(album.artistName, album.albumName)
             }
             val res = (lookup as? ArtworkM8tecApi.Lookup.Found)?.result
-            if (lookup == ArtworkM8tecApi.Lookup.NotFound) AnimatedAvailability.markMissing(album)
+            if (lookup == ArtworkM8tecApi.Lookup.NotFound) {
+                AnimatedAvailability.markMissing(album)
+                if (!modePicked) mode = CoverMode.STATIC
+            }
             if (res != null) AnimatedAvailability.markAvailable(album)
             if (lookup != ArtworkM8tecApi.Lookup.Failed) {
                 SessionCoverLookupCache.animatedAttempted += cacheKey
@@ -334,7 +370,7 @@ private fun CoverCardContent(
     }
 
     LaunchedEffect(album.key, staticCacheKey, lookupGen) {
-        if (enabledStaticSources.isNotEmpty() && (lookupGen > 0 || staticCacheKey !in SessionCoverLookupCache.staticAttempted)) {
+        if (lookupGen > 0 || staticCacheKey !in SessionCoverLookupCache.staticAttempted) {
             staticLoading = true
             val searchResult = withContext(Dispatchers.IO) {
                 StaticCoverApi.searchAllCandidatesWithStatus(album.artistName, album.albumName, enabledStaticSources)
@@ -394,7 +430,6 @@ private fun CoverCardContent(
         else -> CardPhase.OPTIONS
     }
     LaunchedEffect(phase) { if (phase != CardPhase.OPTIONS) prefsOpen = false }
-    LaunchedEffect(animEnabled) { if (!animEnabled && mode == CoverMode.ANIMATED) mode = CoverMode.STATIC }
     BackHandler(enabled = phase == CardPhase.OPTIONS && prefsOpen) { prefsOpen = false }
     val shownReport = rememberLastWhile(reportHere != null, reportHere).orEmpty()
     val shownPrefsOpen = rememberLastWhile(phase == CardPhase.OPTIONS, prefsOpen)
@@ -484,11 +519,13 @@ private fun CoverCardContent(
                             onDelete = deleteCover,
                         )
                     }
-                    CardPhase.PICK -> Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                    // No bottom inset: the grid runs to the card's edge, like the report list
+                    CardPhase.PICK -> Column(Modifier.fillMaxWidth().padding(start = 16.dp, top = 16.dp, end = 16.dp)) {
                         StaticPickGrid(
                             candidates = shownPickCandidates,
                             quality = selectedStaticQuality,
                             format = selectedStaticFormat,
+                            fileNameBase = defaultStaticName,
                             onBack = { picking = false },
                             onPick = { c -> onStartStatic(c, selectedStaticQuality, selectedStaticFormat) },
                         )
@@ -555,6 +592,8 @@ private fun CoverCardContent(
 
                         val animVariants = animResult?.variantsFor(selectedAnimTall).orEmpty()
                         val effectiveAnimVariant = selectedAnimVariant ?: animVariants.firstOrNull()
+                        val animManualOnly = noAnimated || (!animLoading && effectiveAnimVariant == null)
+                        val manualOnlyAnimated = mode == CoverMode.ANIMATED && animManualOnly
                         val uniqueStaticCandidates = remember(staticCandidates) { staticCandidates.distinctBy { it.source } }
                         val effectiveStaticCandidate = selectedStaticCandidate ?: uniqueStaticCandidates.firstOrNull()
 
@@ -571,13 +610,16 @@ private fun CoverCardContent(
                             when (activeMode) {
                                 CoverMode.ANIMATED -> AnimatedPreferencesSection(
                                     showPickers = shownPrefsOpen,
-                                    enabled = animEnabled,
                                     loading = animLoading,
+                                    noAnimated = noAnimated,
+                                    manualOnly = animManualOnly,
+                                    waitingManualPick = waitingManualPick,
                                     result = animResult,
                                     variants = animVariants,
                                     selectedTall = selectedAnimTall,
                                     effectiveVariant = effectiveAnimVariant,
                                     selectedFormat = selectedAnimFormat,
+                                    fileNameBase = defaultAnimName,
                                     busy = isDownloadingThis,
                                     onSelectVariant = { selectedAnimVariant = it },
                                     onSelectFormat = { selectedAnimFormat = it },
@@ -598,7 +640,6 @@ private fun CoverCardContent(
                                 )
                                 CoverMode.STATIC -> StaticPreferencesSection(
                                     showPickers = shownPrefsOpen,
-                                    enabled = enabledStaticSources.isNotEmpty(),
                                     loading = staticLoading,
                                     candidates = uniqueStaticCandidates,
                                     effectiveCandidate = effectiveStaticCandidate,
@@ -616,14 +657,13 @@ private fun CoverCardContent(
                         // 2-option selector: always visible above the Download/Delete row
                         SegmentedTwoOptionBar(
                             firstSelected = mode == CoverMode.ANIMATED,
-                            onSelectFirst = { if (!isDownloadingThis) mode = CoverMode.ANIMATED },
-                            onSelectSecond = { if (!isDownloadingThis) mode = CoverMode.STATIC },
+                            onSelectFirst = { if (!isDownloadingThis) { mode = CoverMode.ANIMATED; modePicked = true } },
+                            onSelectSecond = { if (!isDownloadingThis) { mode = CoverMode.STATIC; modePicked = true } },
                             firstLabel = "Animated artwork",
                             secondLabel = "Static cover",
                             firstIconRes = R.drawable.ic_motion,
                             secondIconRes = R.drawable.ic_image,
                             pillColor = surfaces.inset,
-                            firstEnabled = !noAnimated && animEnabled,
                             buttonHeight = 42.dp,
                             iconSize = 18.dp,
                             fontSize = 13.5.sp,
@@ -639,54 +679,70 @@ private fun CoverCardContent(
                             album.hasStaticCover
                         }
                         val canDownload = !isDownloadingThis && if (mode == CoverMode.ANIMATED) {
-                            animEnabled && effectiveAnimVariant != null
+                            effectiveAnimVariant != null
                         } else {
-                            enabledStaticSources.isNotEmpty() && effectiveStaticCandidate != null
+                            effectiveStaticCandidate != null
                         }
-                        val downloadEndRadius by animateDpAsState(
-                            if (mode == CoverMode.STATIC) 8.dp else 25.dp,
-                            AppMotion.SpatialDp,
-                            label = "card download end radius",
-                        )
 
-                        // Shared Action Row: Download/Replace + Pick another (Static) + Delete
+                        // Shared Action Row: Download/Replace + icon-only Browse + Delete (or full-width manual pick when unavailable)
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Button(
-                                onClick = {
-                                    if (mode == CoverMode.ANIMATED) {
-                                        effectiveAnimVariant?.let { onStartAnimated(it, selectedAnimFormat) }
-                                    } else {
-                                        effectiveStaticCandidate?.let { onStartStatic(it, selectedStaticQuality, selectedStaticFormat) }
-                                    }
-                                },
-                                enabled = canDownload,
-                                shapes = ButtonDefaults.shapes(
-                                    shape = RoundedCornerShape(topStart = 25.dp, bottomStart = 25.dp, topEnd = downloadEndRadius, bottomEnd = downloadEndRadius),
-                                ),
-                                modifier = Modifier.weight(1f).height(50.dp),
-                            ) {
-                                Icon(painterResource(R.drawable.ic_download), contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    if (hasExistingForMode) "Replace" else "Download",
-                                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            AnimatedVisibility(
-                                visible = mode == CoverMode.STATIC,
-                                enter = expandHorizontally(AppMotion.SpatialIntSize, expandFrom = Alignment.Start, clip = true) + fadeIn(tween(140)),
-                                exit = shrinkHorizontally(AppMotion.SpatialIntSize, shrinkTowards = Alignment.Start, clip = true) + fadeOut(tween(90)),
-                            ) {
-                                Row {
-                                    Spacer(Modifier.width(2.dp))
-                                    PickCoverButton(
-                                        onClick = { picking = true },
-                                        enabled = !isDownloadingThis && enabledStaticSources.isNotEmpty() && uniqueStaticCandidates.isNotEmpty(),
-                                        height = 50.dp,
-                                        label = "Pick another",
+                            if (manualOnlyAnimated) {
+                                Button(
+                                    onClick = { onPickAnimatedManually(selectedAnimFormat) },
+                                    enabled = !isDownloadingThis && !waitingManualPick,
+                                    shapes = ButtonDefaults.shapes(shape = RoundedCornerShape(25.dp)),
+                                    modifier = Modifier.weight(1f).height(50.dp),
+                                ) {
+                                    Icon(painterResource(R.drawable.ic_image_search), contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        "Pick animated artwork manually",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.5.sp),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
+                                }
+                            } else {
+                                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                                    Button(
+                                        onClick = {
+                                            if (mode == CoverMode.ANIMATED) {
+                                                effectiveAnimVariant?.let { onStartAnimated(it, selectedAnimFormat) }
+                                            } else {
+                                                effectiveStaticCandidate?.let { onStartStatic(it, selectedStaticQuality, selectedStaticFormat) }
+                                            }
+                                        },
+                                        enabled = canDownload,
+                                        shapes = ButtonDefaults.shapes(
+                                            shape = RoundedCornerShape(topStart = 25.dp, bottomStart = 25.dp, topEnd = 8.dp, bottomEnd = 8.dp),
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 12.dp),
+                                        modifier = Modifier.weight(1f).height(50.dp),
+                                    ) {
+                                        Icon(painterResource(R.drawable.ic_download), contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            if (hasExistingForMode) "Replace" else "Download",
+                                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.5.sp),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    Spacer(Modifier.width(2.dp))
+                                    if (mode == CoverMode.STATIC) {
+                                        PickCoverButton(
+                                            onClick = { picking = true },
+                                            enabled = !isDownloadingThis && uniqueStaticCandidates.isNotEmpty(),
+                                            height = 50.dp,
+                                        )
+                                    } else {
+                                        PickCoverButton(
+                                            onClick = { onPickAnimatedManually(selectedAnimFormat) },
+                                            enabled = !isDownloadingThis && !waitingManualPick,
+                                            height = 50.dp,
+                                            contentDescription = "Browse animated artwork",
+                                        )
+                                    }
                                 }
                             }
                             AnimatedVisibility(
@@ -739,13 +795,16 @@ private fun CoverCardContent(
 @Composable
 private fun AnimatedPreferencesSection(
     showPickers: Boolean,
-    enabled: Boolean,
     loading: Boolean,
+    noAnimated: Boolean,
+    manualOnly: Boolean,
+    waitingManualPick: Boolean,
     result: AnimatedArtworkResult?,
     variants: List<AnimatedVariant>,
     selectedTall: Boolean,
     effectiveVariant: AnimatedVariant?,
     selectedFormat: AnimatedFormat,
+    fileNameBase: String,
     busy: Boolean,
     onSelectVariant: (AnimatedVariant) -> Unit,
     onSelectFormat: (AnimatedFormat) -> Unit,
@@ -765,7 +824,7 @@ private fun AnimatedPreferencesSection(
         }
     }
 
-    val needsAttention = loading || !enabled || result == null || (!result.hasSquare && !result.hasTall)
+    val needsAttention = loading || manualOnly || waitingManualPick
     Column(Modifier.fillMaxWidth()) {
         AnimatedVisibility(
             visible = showPickers || needsAttention,
@@ -775,9 +834,9 @@ private fun AnimatedPreferencesSection(
             Column(Modifier.fillMaxWidth()) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     val statusText = when {
-                        !enabled -> "Animated artwork disabled in Settings"
+                        waitingManualPick -> "Waiting for your pick on Music Hoarders…"
                         loading -> "Searching artwork.m8tec.top…"
-                        result == null || (!result.hasSquare && !result.hasTall) -> "No animated artwork found on artwork.m8tec.top"
+                        manualOnly -> "No automatic match · saves as $fileNameBase.${selectedFormat.ext}"
                         else -> "artwork.m8tec.top · ${variants.size} qualities"
                     }
                     Text(
@@ -789,7 +848,7 @@ private fun AnimatedPreferencesSection(
                         overflow = TextOverflow.Ellipsis,
                     )
                     AnimatedVisibility(
-                        visible = !loading && enabled && (result == null || (!result.hasSquare && !result.hasTall)),
+                        visible = !loading && !noAnimated && !waitingManualPick && (result == null || (!result.hasSquare && !result.hasTall)),
                         enter = fadeIn(tween(150)),
                         exit = fadeOut(tween(100)),
                     ) {
@@ -811,36 +870,47 @@ private fun AnimatedPreferencesSection(
             exit = AppMotion.shrinkVertical(Alignment.Top),
         ) {
             Column(Modifier.fillMaxWidth()) {
-                // Row 1: Quality ('[height]x[width] [codec]'), full width so the codec stays readable
-                PickerDropdownButton(
-                    label = effectiveVariant?.dropdownLabel ?: if (loading) "Loading…" else "Quality",
-                    enabled = !busy && variants.isNotEmpty(),
-                    options = variants.map { it.dropdownLabel },
-                    selectedIndex = variants.indexOfFirst { it.streamUrl == effectiveVariant?.streamUrl }.coerceAtLeast(0),
-                    onPick = { idx -> onSelectVariant(variants[idx]) },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                Spacer(Modifier.height(6.dp))
-
-                // Row 2: Format ('MP4'/'WebP') | Aspect ('Square'/'Tall')
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (manualOnly) {
                     PickerDropdownButton(
                         label = selectedFormat.label,
-                        enabled = !busy,
+                        enabled = !busy && !waitingManualPick,
                         options = AnimatedFormat.entries.map { it.label },
                         selectedIndex = AnimatedFormat.entries.indexOf(selectedFormat),
                         onPick = { idx -> onSelectFormat(AnimatedFormat.entries[idx]) },
-                        modifier = Modifier.weight(0.95f),
+                        modifier = Modifier.fillMaxWidth(),
                     )
+                } else {
+                    // Row 1: Quality ('[height]x[width] [codec]'), full width so the codec stays readable
                     PickerDropdownButton(
-                        label = if (selectedTall) "Tall" else "Square",
-                        enabled = !busy && aspectChoices.size > 1,
-                        options = aspectChoices.map { it.second },
-                        selectedIndex = aspectChoices.indexOfFirst { it.first == selectedTall }.coerceAtLeast(0),
-                        onPick = { idx -> onSelectTall(aspectChoices[idx].first) },
-                        modifier = Modifier.weight(1f),
+                        label = effectiveVariant?.dropdownLabel ?: if (loading) "Loading…" else "Quality",
+                        enabled = !busy && variants.isNotEmpty(),
+                        options = variants.map { it.dropdownLabel },
+                        selectedIndex = variants.indexOfFirst { it.streamUrl == effectiveVariant?.streamUrl }.coerceAtLeast(0),
+                        onPick = { idx -> onSelectVariant(variants[idx]) },
+                        modifier = Modifier.fillMaxWidth(),
                     )
+
+                    Spacer(Modifier.height(6.dp))
+
+                    // Row 2: Format ('MP4'/'WebP') | Aspect ('Square'/'Tall')
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        PickerDropdownButton(
+                            label = selectedFormat.label,
+                            enabled = !busy,
+                            options = AnimatedFormat.entries.map { it.label },
+                            selectedIndex = AnimatedFormat.entries.indexOf(selectedFormat),
+                            onPick = { idx -> onSelectFormat(AnimatedFormat.entries[idx]) },
+                            modifier = Modifier.weight(0.95f),
+                        )
+                        PickerDropdownButton(
+                            label = if (selectedTall) "Tall" else "Square",
+                            enabled = !busy && aspectChoices.size > 1,
+                            options = aspectChoices.map { it.second },
+                            selectedIndex = aspectChoices.indexOfFirst { it.first == selectedTall }.coerceAtLeast(0),
+                            onPick = { idx -> onSelectTall(aspectChoices[idx].first) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                 }
 
                 Spacer(Modifier.height(10.dp))
@@ -853,7 +923,6 @@ private fun AnimatedPreferencesSection(
 @Composable
 private fun StaticPreferencesSection(
     showPickers: Boolean,
-    enabled: Boolean,
     loading: Boolean,
     candidates: List<StaticCoverCandidate>,
     effectiveCandidate: StaticCoverCandidate?,
@@ -867,7 +936,7 @@ private fun StaticPreferencesSection(
 ) {
     val colors = MaterialTheme.colorScheme
     val surfaces = LocalAppSurfaces.current
-    val needsAttention = loading || !enabled || candidates.isEmpty()
+    val needsAttention = loading || candidates.isEmpty()
 
     Column(Modifier.fillMaxWidth()) {
         AnimatedVisibility(
@@ -878,7 +947,6 @@ private fun StaticPreferencesSection(
             Column(Modifier.fillMaxWidth()) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     val statusText = when {
-                        !enabled -> "All static sources disabled in Settings"
                         loading -> "Searching iTunes, Deezer & Cover Art Archive…"
                         candidates.isEmpty() -> "No static cover found"
                         else -> "Select source:"
@@ -892,7 +960,7 @@ private fun StaticPreferencesSection(
                         overflow = TextOverflow.Ellipsis,
                     )
                     AnimatedVisibility(
-                        visible = !loading && enabled && candidates.isEmpty(),
+                        visible = !loading && candidates.isEmpty(),
                         enter = fadeIn(tween(150)),
                         exit = fadeOut(tween(100)),
                     ) {
@@ -1036,6 +1104,7 @@ internal fun PickCoverButton(
     onClick: () -> Unit,
     enabled: Boolean,
     height: Dp,
+    modifier: Modifier = Modifier,
     label: String? = null,
     contentDescription: String = "Choose the cover to download",
 ) {
@@ -1053,26 +1122,27 @@ internal fun PickCoverButton(
             containerColor = colors.tertiaryContainer,
             contentColor = colors.onTertiaryContainer,
         ),
-        contentPadding = if (label != null) PaddingValues(horizontal = 14.dp) else PaddingValues(0.dp),
-        modifier = (if (label != null) Modifier else Modifier.width(height))
+        contentPadding = if (label != null) PaddingValues(horizontal = 12.dp) else PaddingValues(0.dp),
+        modifier = (if (label != null) modifier else modifier.width(height))
             .height(height)
             .semantics { this.contentDescription = contentDescription },
     ) {
         if (label != null) {
             Icon(
-                painterResource(R.drawable.ic_pick),
+                painterResource(R.drawable.ic_image_search),
                 contentDescription = null,
                 modifier = Modifier.size(18.dp),
             )
             Spacer(Modifier.width(6.dp))
             Text(
                 label,
-                style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp),
+                style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.5.sp),
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         } else {
             Icon(
-                painterResource(R.drawable.ic_pick),
+                painterResource(R.drawable.ic_image_search),
                 contentDescription = null,
                 modifier = Modifier.size(20.dp).offset(x = (-1.5).dp),
             )
@@ -1182,6 +1252,7 @@ private fun StaticPickGrid(
     candidates: List<StaticCoverCandidate>,
     quality: StaticQuality,
     format: StaticFormat,
+    fileNameBase: String,
     onBack: () -> Unit,
     onPick: (StaticCoverCandidate) -> Unit,
 ) {
@@ -1200,7 +1271,7 @@ private fun StaticPickGrid(
                     color = colors.onSurface,
                 )
                 Text(
-                    (if (candidates.size == 1) "1 cover found" else "${candidates.size} covers found") + "  ·  saves as cover.${format.ext}",
+                    (if (candidates.size == 1) "1 cover found" else "${candidates.size} covers found") + "  ·  saves as $fileNameBase.${format.ext}",
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
                     color = colors.onSurfaceVariant,
                     maxLines = 1,
@@ -1209,57 +1280,94 @@ private fun StaticPickGrid(
             }
         }
         Spacer(Modifier.height(10.dp))
-        StaticPickGridBody(candidates, quality, onPick)
+        // The last row rests as far up as the card's side inset
+        StaticPickGridBody(candidates, quality, onPick, bottomPadding = 16.dp)
     }
 }
 
-/** Two-column, scrolling grid of static covers with their real size; shared with the batch dock. */
+/**
+ * Two-column, scrolling grid of static covers with their real size; shared with the batch dock.
+ * Every file is fetched before the grid shows, so the covers are listed from the largest to the
+ * smallest (3000×3000 before 1400×1400); the fetched bytes are reused on pick.
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun StaticPickGridBody(
     candidates: List<StaticCoverCandidate>,
     quality: StaticQuality,
     onPick: (StaticCoverCandidate) -> Unit,
     maxHeightFraction: Float = 0.6f,
+    bottomPadding: Dp = 0.dp,
 ) {
     val maxH = LocalConfiguration.current.screenHeightDp.dp * maxHeightFraction
+    val infos by produceState<Map<String, PickInfo>?>(initialValue = null, candidates, quality) {
+        value = null
+        value = withContext(Dispatchers.IO) {
+            coroutineScope {
+                candidates
+                    .map { it.urlFor(quality) to it.source.label }
+                    .distinctBy { it.first }
+                    .map { (url, label) -> async(pickFetchDispatcher) { url to loadPickInfo(url, label) } }
+                    .awaitAll()
+                    .toMap()
+            }
+        }
+    }
+    val loaded = infos
+    if (loaded == null) {
+        Box(
+            Modifier.fillMaxWidth().padding(bottom = bottomPadding).height(160.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            LoadingIndicator(modifier = Modifier.size(40.dp))
+        }
+        return
+    }
+    // Largest first; covers that failed to load go last. Ties keep the source order
+    val ordered = remember(candidates, quality, loaded) {
+        candidates.sortedByDescending { c ->
+            val info = loaded[c.urlFor(quality)]
+            if (info == null || info.width <= 0) -1L else info.width.toLong() * info.height
+        }
+    }
     LazyVerticalGrid(
         columns = GridCells.Fixed(2),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
+        contentPadding = PaddingValues(bottom = bottomPadding),
         modifier = Modifier.fillMaxWidth().heightIn(max = maxH),
     ) {
-        items(candidates, key = { it.urlFor(StaticQuality.ORIGINAL) }) { cand ->
-            PickCell(cand, quality, onPick)
+        items(ordered, key = { it.urlFor(StaticQuality.ORIGINAL) }) { cand ->
+            PickCell(cand, quality, loaded[cand.urlFor(quality)] ?: PickInfo(null, 0, 0), onPick)
         }
     }
 }
 
 private class PickInfo(val thumb: ImageBitmap?, val width: Int, val height: Int)
 
+/** Four files at a time, so a long list doesn't open a connection per cover at once. */
+private val pickFetchDispatcher = Dispatchers.IO.limitedParallelism(4)
+
+/** Fetches the file that would be saved, to read its real size and make a small thumbnail. */
+private fun loadPickInfo(url: String, label: String): PickInfo {
+    val bytes = runCatching { StaticPrefetch.fetch(url, label) }.getOrNull() ?: return PickInfo(null, 0, 0)
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    var sample = 1
+    while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 360) sample *= 2
+    val thumb = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+    return PickInfo(thumb?.asImageBitmap(), bounds.outWidth, bounds.outHeight)
+}
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun PickCell(cand: StaticCoverCandidate, quality: StaticQuality, onPick: (StaticCoverCandidate) -> Unit) {
+private fun PickCell(cand: StaticCoverCandidate, quality: StaticQuality, info: PickInfo, onPick: (StaticCoverCandidate) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val surfaces = LocalAppSurfaces.current
     val view = LocalView.current
-    val url = cand.urlFor(quality)
-    // Fetches the file that would be saved, to show its real size; the bytes are reused on pick
-    val info by produceState<PickInfo?>(initialValue = null, url) {
-        value = withContext(Dispatchers.IO) {
-            val bytes = runCatching { StaticPrefetch.fetch(url, cand.source.label) }.getOrNull()
-                ?: return@withContext PickInfo(null, 0, 0)
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-            var sample = 1
-            while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 360) sample *= 2
-            val thumb = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
-            PickInfo(thumb?.asImageBitmap(), bounds.outWidth, bounds.outHeight)
-        }
-    }
     val loaded = info
-    val failed = loaded != null && loaded.width <= 0
+    val failed = loaded.width <= 0
     val sizeLabel = when {
-        loaded == null -> "Checking size…"
         failed -> "Not available"
         else -> {
             val max = quality.maxPx
@@ -1283,15 +1391,13 @@ private fun PickCell(cand: StaticCoverCandidate, quality: StaticQuality, onPick:
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(Modifier.padding(6.dp)) {
-            val thumb = loaded?.thumb
+            val thumb = loaded.thumb
             val thumbAlphaState = animateFloatAsState(if (thumb != null) 1f else 0f, tween(180), label = "pick thumb fade")
             Box(
                 Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(13.dp)).background(surfaces.card),
                 contentAlignment = Alignment.Center,
             ) {
-                if (loaded == null) {
-                    LoadingIndicator(modifier = Modifier.size(36.dp))
-                } else if (thumb == null) {
+                if (thumb == null) {
                     Icon(painterResource(R.drawable.ic_image), contentDescription = null, tint = colors.onSurfaceVariant)
                 }
                 if (thumb != null) {

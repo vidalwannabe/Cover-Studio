@@ -10,7 +10,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -89,8 +88,7 @@ internal fun PinnedLibraryHeader(
     parentCounts: IntArray,
     selectedParent: Filter?,
     formatChips: List<FormatChip>,
-    selectedFormat: String?,
-    inverted: Boolean,
+    selectedFormats: List<String>,
     fadeCountsTrigger: Int,
     nf: NumberFormat,
     onOpenSettings: () -> Unit,
@@ -100,7 +98,6 @@ internal fun PinnedLibraryHeader(
     onPickSort: (Sort, Boolean) -> Unit,
     onToggleParent: (Filter) -> Unit,
     onToggleFormat: (String) -> Unit,
-    onToggleInvert: () -> Unit,
     onMeasuredHeight: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -124,21 +121,15 @@ internal fun PinnedLibraryHeader(
                 .padding(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Image(
-                painterResource(R.drawable.ic_logo),
-                contentDescription = "Artwork Fetcher",
-                modifier = Modifier.size(40.dp),
-            )
-            Spacer(Modifier.width(12.dp))
             val tightLineHeight = LineHeightStyle(
                 alignment = LineHeightStyle.Alignment.Proportional,
                 trim = LineHeightStyle.Trim.Both,
             )
-            // Name only, as large as the row allows (no tagline under it)
+            // Name only, no logo; upright and as large as the row allows up to 26 sp
             BasicText(
                 "Artwork Fetcher",
                 style = MaterialTheme.typography.displaySmallEmphasized.copy(
-                    fontFamily = LocalAppFonts.current.displayItalic,
+                    fontFamily = LocalAppFonts.current.display,
                     color = colors.onSurface,
                     letterSpacing = (-0.01).em,
                     lineHeight = 1.0.em,
@@ -146,7 +137,7 @@ internal fun PinnedLibraryHeader(
                     lineHeightStyle = tightLineHeight,
                 ),
                 maxLines = 1,
-                autoSize = TextAutoSize.StepBased(minFontSize = 18.sp, maxFontSize = 30.sp, stepSize = 0.5.sp),
+                autoSize = TextAutoSize.StepBased(minFontSize = 18.sp, maxFontSize = 26.sp, stepSize = 0.5.sp),
                 modifier = Modifier.weight(1f),
             )
             Spacer(Modifier.width(10.dp))
@@ -217,14 +208,12 @@ internal fun PinnedLibraryHeader(
                     parentCounts = parentCounts,
                     selectedParent = selectedParent,
                     formatChips = formatChips,
-                    selectedFormat = selectedFormat,
-                    inverted = inverted,
+                    selectedFormats = selectedFormats,
                     searching = searching,
                     fadeCountsTrigger = fadeCountsTrigger,
                     nf = nf,
                     onToggleParent = onToggleParent,
                     onToggleFormat = onToggleFormat,
-                    onToggleInvert = onToggleInvert,
                 )
             }
         }

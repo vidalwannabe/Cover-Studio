@@ -70,6 +70,7 @@ import com.vidal.coverstudio.cover.AnimatedAvailability
 import com.vidal.coverstudio.cover.AvailabilityChecker
 import com.vidal.coverstudio.cover.CoverDownloadManager
 import com.vidal.coverstudio.cover.CoverLoader
+import com.vidal.coverstudio.cover.MusicHoardersPicker
 import com.vidal.coverstudio.model.AlbumItem
 import com.vidal.coverstudio.model.AlbumLibrary
 import com.vidal.coverstudio.model.Filter
@@ -77,7 +78,6 @@ import com.vidal.coverstudio.model.FormatChip
 import com.vidal.coverstudio.model.MusicFolder
 import com.vidal.coverstudio.model.Sort
 import com.vidal.coverstudio.model.Track
-import com.vidal.coverstudio.net.ArtworkM8tecApi
 import com.vidal.coverstudio.scan.MediaPermissions
 import com.vidal.coverstudio.scan.ScanDone
 import com.vidal.coverstudio.scan.ScanJob
@@ -120,12 +120,11 @@ class MainActivity : ComponentActivity() {
 
     private var query by mutableStateOf("")
     private var searching by mutableStateOf(false)
-    private var currentSort by mutableStateOf(Sort.ALBUM)
-    private var sortAsc by mutableStateOf(true)
+    private var currentSort by mutableStateOf(Sort.MODIFIED)
+    private var sortAsc by mutableStateOf(false)
     private var groupByArtist by mutableStateOf(false)
-    private var selectedParentFilter by mutableStateOf<Filter?>(null)
-    private var selectedFormatFilter by mutableStateOf<String?>(null)
-    private var invertFilter by mutableStateOf(false)
+    private var selectedParentFilter by mutableStateOf<Filter?>(Filter.ALL)
+    private var selectedFormatFilters by mutableStateOf<List<String>>(emptyList())
     private var parentCounts by mutableStateOf(IntArray(Filter.PARENTS.size))
     private var formatChips by mutableStateOf<List<FormatChip>>(emptyList())
 
@@ -202,11 +201,13 @@ class MainActivity : ComponentActivity() {
         val initialSort = AppPrefs.sort(prefs)
         val initialAsc = AppPrefs.sortAsc(prefs, initialSort)
         val initialByArtist = AppPrefs.groupByArtist(prefs)
+        library.setParentFilter(Filter.ALL)
         library.setSort(initialSort, initialAsc)
         library.syncGroupByArtist(initialByArtist)
         currentSort = initialSort
         sortAsc = initialAsc
         groupByArtist = initialByArtist
+        selectedParentFilter = library.parentFilter
 
         handledScanDoneId = ScanJob.state.value.done?.id ?: 0L
         appliedScanDoneId = handledScanDoneId
@@ -259,6 +260,25 @@ class MainActivity : ComponentActivity() {
         super.onStop()
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (MusicHoardersPicker.isWaiting()) {
+            window.decorView.postDelayed(
+                {
+                    if (hasWindowFocus() && MusicHoardersPicker.isWaiting()) {
+                        MusicHoardersPicker.cancel(this)
+                    }
+                },
+                500L,
+            )
+        }
+    }
+
+    override fun onDestroy() {
+        if (isFinishing) MusicHoardersPicker.cancel(this)
+        super.onDestroy()
+    }
+
     override fun dispatchTouchEvent(e: MotionEvent): Boolean {
         if (deadZone.swallow(e)) return false
         if (e.actionMasked == MotionEvent.ACTION_DOWN) {
@@ -282,23 +302,7 @@ class MainActivity : ComponentActivity() {
         recountChips()
     }
 
-    private fun isAwaitingFirstCheck(tracks: List<Track> = allTracks): Boolean =
-        !availabilityIntroDone &&
-            !prefs.getBoolean(AvailabilityChecker.PREF_INTRO_DONE, false) &&
-            !AvailabilityChecker.state.value.firstCheckPrompt &&
-            AppPrefs.animEnabled(prefs) &&
-            tracks.isNotEmpty() &&
-            !(AvailabilityChecker.state.value.running && AvailabilityChecker.state.value.revealMode)
-
-    private fun visibleSourceTracks(tracks: List<Track> = allTracks): List<Track> {
-        val check = AvailabilityChecker.state.value
-        if (check.running && check.revealMode) {
-            val revealed = AvailabilityChecker.revealedKeys.value
-            return if (revealed.isEmpty()) emptyList() else tracks.filter { it.albumKey in revealed }
-        }
-        if (isAwaitingFirstCheck(tracks)) return emptyList()
-        return tracks
-    }
+    private fun visibleSourceTracks(tracks: List<Track> = allTracks): List<Track> = tracks
 
     private fun pruneSelection(tracks: List<Track>) {
         if (selectedAlbumKeys.isEmpty()) return
@@ -357,23 +361,22 @@ class MainActivity : ComponentActivity() {
         prefs.edit().putBoolean(AvailabilityChecker.PREF_INTRO_DONE, true).apply()
     }
 
-    private fun skipFirstAvailabilityCheck() {
+    private fun dismissAvailabilityCheck() {
         finishAvailabilityIntro()
-        rebuildList()
-        recountChips()
     }
 
-    private fun startFirstAvailabilityCheck() {
+    private fun startAvailabilityCheck() {
         requestNotificationsIfNeeded()
-        when (val res = AvailabilityChecker.start(this, library.sortedAlbums(allTracks), revealMode = true)) {
-            is AvailabilityChecker.StartResult.Started ->
+        when (val res = AvailabilityChecker.start(this, library.sortedAlbums(allTracks))) {
+            is AvailabilityChecker.StartResult.Started -> {
+                // The prompt card leaves as soon as the check starts; the dock shows its progress
+                finishAvailabilityIntro()
                 toast(if (res.count == 1) "Checking 1 album for animated artwork" else "Checking ${res.count} albums for animated artwork")
+            }
             AvailabilityChecker.StartResult.Busy ->
                 toast("Can't check now. Wait until the current download finishes.")
             AvailabilityChecker.StartResult.NothingToCheck -> {
                 finishAvailabilityIntro()
-                rebuildList()
-                recountChips()
                 toast("Every album has already been checked.")
             }
         }
@@ -428,7 +431,7 @@ class MainActivity : ComponentActivity() {
                 appliedScanDoneId = done.id
                 fadeCountsTrigger++
                 // Settings > Animated artwork > "Check new albums after scan"
-                if (availabilityIntroDone && AppPrefs.animEnabled(prefs) && AppPrefs.animCheckAfterScan(prefs)) {
+                if (availabilityIntroDone && AppPrefs.animCheckAfterScan(prefs)) {
                     AvailabilityChecker.start(this@MainActivity, sortedForCheck)
                 }
             }
@@ -437,39 +440,13 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * Opens the album card after checking, on the album row (spinning icon), whether the album has
-     * animated artwork. Albums found without it are remembered and open straight on Static.
+     * Opens the album card right away. The card itself searches animated and static artwork, with a
+     * loading state and Retry, and switches to Static when the album has no animated artwork.
      */
     private fun openAlbum(album: AlbumItem) {
         if (AvailabilityChecker.state.value.running) return
         AvailabilityChecker.dismissFirstCheckPrompt()
-        val skipCheck = !AppPrefs.animEnabled(prefs) ||
-            AnimatedAvailability.isChecked(album) ||
-            SessionCoverLookupCache.hasAnimatedLookup(album)
-        if (skipCheck) {
-            selectedAlbum = album
-            return
-        }
-        if (album.key in AnimatedAvailability.checking.value) return
-        AnimatedAvailability.setChecking(album.key, true)
-        Thread {
-            val lookup = runCatching { ArtworkM8tecApi.lookup(album.artistName, album.albumName) }
-                .getOrDefault(ArtworkM8tecApi.Lookup.Failed)
-            runOnUiThread {
-                when (lookup) {
-                    is ArtworkM8tecApi.Lookup.Found -> {
-                        SessionCoverLookupCache.rememberAnimated(album, lookup.result)
-                        AnimatedAvailability.markAvailable(album)
-                    }
-                    ArtworkM8tecApi.Lookup.NotFound -> AnimatedAvailability.markMissing(album)
-                    // Couldn't reach the server: the card searches again and offers Retry
-                    ArtworkM8tecApi.Lookup.Failed -> Unit
-                }
-                AnimatedAvailability.setChecking(album.key, false)
-                if (isFinishing || isDestroyed) return@runOnUiThread
-                if (selectedAlbum == null && selectedAlbumKeys.isEmpty()) selectedAlbum = album
-            }
-        }.start()
+        selectedAlbum = album
     }
 
     private fun toggleGroupOpen(key: String) {
@@ -478,12 +455,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun toggleParentFilter(f: Filter) {
-        val next = if (library.parentFilter?.key == f.key) null else f
+        val next = if (f.key == Filter.ALL.key || library.parentFilter?.key == f.key) Filter.ALL else f
         if (library.setParentFilter(next)) {
             listStateGen++
             selectedParentFilter = library.parentFilter
-            selectedFormatFilter = library.formatFilter
-            invertFilter = library.inverted
+            selectedFormatFilters = library.formatFilters
             rebuildList()
             recountChips()
             listResetTick++
@@ -492,21 +468,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun toggleFormatFilter(fmt: String) {
-        val next = if (library.formatFilter == fmt) null else fmt
-        if (library.setFormatFilter(next)) {
+        if (library.toggleFormatFilter(fmt)) {
             listStateGen++
-            selectedFormatFilter = library.formatFilter
-            rebuildList()
-            recountChips()
-            listResetTick++
-            chipScrollResetTick++
-        }
-    }
-
-    private fun toggleInvertFilter() {
-        if (library.setInverted(!library.inverted)) {
-            listStateGen++
-            invertFilter = library.inverted
+            selectedParentFilter = library.parentFilter
+            selectedFormatFilters = library.formatFilters
             rebuildList()
             recountChips()
             listResetTick++
@@ -516,12 +481,11 @@ class MainActivity : ComponentActivity() {
 
     private fun downloadAvailableAfterFirstCheck() {
         availabilityIntroDone = true
-        if (library.parentFilter?.key != Filter.ANIMATED_AVAILABLE.key || library.formatFilter != null || library.inverted) {
+        if (library.parentFilter?.key != Filter.ANIMATED_AVAILABLE.key || library.formatFilters.isNotEmpty()) {
             library.setParentFilter(Filter.ANIMATED_AVAILABLE)
             listStateGen++
             selectedParentFilter = library.parentFilter
-            selectedFormatFilter = library.formatFilter
-            invertFilter = library.inverted
+            selectedFormatFilters = library.formatFilters
             rebuildList()
             recountChips()
             listResetTick++
@@ -641,31 +605,10 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        // First-run progressive reveal: fill the lists and chip counts 1 by 1 as each album finishes checking
-        LaunchedEffect(checkState.running, checkState.revealMode) {
-            if (!checkState.running || !checkState.revealMode) return@LaunchedEffect
-            AvailabilityChecker.revealedKeys.collect { revealed ->
-                val cur = AvailabilityChecker.state.value
-                if (!cur.running || !cur.revealMode) return@collect
-                val snapAll = allTracks
-                val visible = if (revealed.isEmpty()) emptyList() else snapAll.filter { it.albumKey in revealed }
-                val result = withContext(Dispatchers.Default) { library.buildTreeAndCounts(visible, Filter.PARENTS) }
-                val stillRevealing = AvailabilityChecker.state.value.let { it.running && it.revealMode }
-                if (stillRevealing && allTracks === snapAll) {
-                    tree = result.first
-                    parentCounts = result.second.parentCounts
-                    formatChips = result.second.formatChips
-                    renderTick++
-                }
-            }
-        }
-
         // Availability chips ("Animated available") and their counts follow the availability cache;
-        // at most one refresh a second while a regular background check runs
+        // at most one refresh a second while a background check runs
         LaunchedEffect(Unit) {
             AnimatedAvailability.version.drop(1).conflate().collect {
-                val curCheck = AvailabilityChecker.state.value
-                if (curCheck.running && curCheck.revealMode) return@collect
                 val snapTracks = visibleSourceTracks()
                 val usesAvailability = library.parentFilter?.key in Filter.AVAILABILITY_KEYS
                 val result = withContext(Dispatchers.Default) { library.buildTreeAndCounts(snapTracks, Filter.PARENTS) }
@@ -684,15 +627,12 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(checkState.finishedId) {
             if (checkState.finishedId > handledCheckId) {
                 handledCheckId = checkState.finishedId
-                if (!availabilityIntroDone && prefs.getBoolean(AvailabilityChecker.PREF_INTRO_DONE, false)) {
-                    availabilityIntroDone = true
-                }
+                availabilityIntroDone = true
                 if (checkState.firstCheckPrompt) {
                     library.setParentFilter(Filter.ANIMATED_AVAILABLE)
                     listStateGen++
                     selectedParentFilter = library.parentFilter
-                    selectedFormatFilter = library.formatFilter
-                    invertFilter = library.inverted
+                    selectedFormatFilters = library.formatFilters
                     rebuildList()
                     recountChips()
                     listResetTick++
@@ -766,17 +706,9 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        val animEnabled = rememberPref(prefs) { AppPrefs.animEnabled(this) }
-        LaunchedEffect(animEnabled) {
-            if (!animEnabled && !availabilityIntroDone && allTracks.isNotEmpty()) {
-                rebuildList()
-                recountChips()
-            }
-        }
-        val revealing = checkState.running && checkState.revealMode
-        val awaitingAvailabilityCheck = folders.isNotEmpty() && !missingPermission && !scanning && !revealing &&
-            !availabilityIntroDone && animEnabled && allTracks.isNotEmpty()
-        val showLibraryControls = folders.isNotEmpty() && !missingPermission && !awaitingAvailabilityCheck &&
+        val showCheckPromptCard = folders.isNotEmpty() && !missingPermission && !scanning &&
+            !availabilityIntroDone && allTracks.isNotEmpty()
+        val showLibraryControls = folders.isNotEmpty() && !missingPermission &&
             (!scanning || allTracks.isNotEmpty())
         val totalAlbumCount = remember(allTracks) { allTracks.distinctBy { it.albumKey }.size }
 
@@ -789,8 +721,8 @@ class MainActivity : ComponentActivity() {
                 hasFolders = folders.isNotEmpty(),
                 missingPermission = missingPermission,
                 scanning = scanning,
-                awaitingAvailabilityCheck = awaitingAvailabilityCheck,
-                revealing = revealing,
+                showCheckPromptCard = showCheckPromptCard,
+                checkingAvailability = checkState.running,
                 totalAlbumCount = totalAlbumCount,
                 nf = nf,
                 allTracks = allTracks,
@@ -813,8 +745,8 @@ class MainActivity : ComponentActivity() {
                 onToggleArtistSelection = { node -> toggleArtistSelection(node) },
                 onPickFolders = { pickFolders() },
                 onRequestPermission = { mediaPermissions.launch(MediaPermissions.allScanPermissions()) },
-                onStartAvailabilityCheck = { startFirstAvailabilityCheck() },
-                onSkipAvailabilityCheck = { skipFirstAvailabilityCheck() },
+                onStartAvailabilityCheck = { startAvailabilityCheck() },
+                onDismissCheckPrompt = { dismissAvailabilityCheck() },
                 onBindScrollUp = { scrollUpRef = it },
             )
 
@@ -829,8 +761,7 @@ class MainActivity : ComponentActivity() {
                 parentCounts = parentCounts,
                 selectedParent = selectedParentFilter,
                 formatChips = formatChips,
-                selectedFormat = selectedFormatFilter,
-                inverted = invertFilter,
+                selectedFormats = selectedFormatFilters,
                 fadeCountsTrigger = fadeCountsTrigger,
                 nf = nf,
                 onOpenSettings = { openSettings() },
@@ -849,11 +780,12 @@ class MainActivity : ComponentActivity() {
                         prefs.edit().putString(AppPrefs.SORT, nextSort.key).putBoolean(AppPrefs.SORT_ASC, asc).apply()
                         rebuildList()
                         listResetTick++
+                        // Same jump to the top as a chip change
+                        chipScrollResetTick++
                     }
                 },
                 onToggleParent = { toggleParentFilter(it) },
                 onToggleFormat = { toggleFormatFilter(it) },
-                onToggleInvert = { toggleInvertFilter() },
                 onMeasuredHeight = { headerHeightPx = it },
                 modifier = Modifier.zIndex(2f),
             )

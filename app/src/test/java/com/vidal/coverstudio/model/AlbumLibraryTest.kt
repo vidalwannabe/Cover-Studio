@@ -4,7 +4,6 @@ import android.net.TestUri
 import com.vidal.coverstudio.cover.AnimatedAvailability
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -38,28 +37,40 @@ class AlbumLibraryTest {
 
         try {
             val lib = AlbumLibrary()
+            assertEquals(Filter.ALL, lib.parentFilter)
+            assertEquals(Sort.MODIFIED, lib.sort)
+            assertFalse(lib.ascending)
+            assertEquals(Sort.MODIFIED, Sort.of(null))
+            assertFalse(Sort.MODIFIED.natural)
+
             val (tree, counts) = lib.buildTreeAndCounts(tracks, Filter.PARENTS)
             assertEquals(4, tree.size)
-            // Filter.PARENTS order: BOTH, ANIMATED, ANIMATED_AVAILABLE, STATIC
-            assertEquals(3, counts.parentCounts[0]) // Both (any cover) = 3
-            assertEquals(2, counts.parentCounts[1]) // Animated = 2 (both + animOnly)
-            assertEquals(1, counts.parentCounts[2]) // Animated available = 1 (staticAvail)
-            assertEquals(2, counts.parentCounts[3]) // Static = 2 (both + staticAvail)
-            assertTrue(counts.formatChips.isEmpty())
+            assertFalse(lib.narrowed)
+            // Default sort is Date modified descending
+            assertEquals("Album Two", tree[0].row.tracks.first().albumName)
+            assertEquals("Album Three", tree[1].row.tracks.first().albumName)
+            assertEquals("Album Four", tree[2].row.tracks.first().albumName)
+            assertEquals("Album One", tree[3].row.tracks.first().albumName)
 
-            lib.setSort(Sort.MODIFIED, asc = false)
-            val byModified = lib.buildTree(tracks)
-            assertEquals("Album Two", byModified[0].row.tracks.first().albumName)
-            assertEquals("Album Three", byModified[1].row.tracks.first().albumName)
-            assertEquals("Album Four", byModified[2].row.tracks.first().albumName)
-            assertEquals("Album One", byModified[3].row.tracks.first().albumName)
+            // Filter.PARENTS order: ALL, ANIMATED_AVAILABLE
+            assertEquals(2, counts.parentCounts.size)
+            assertEquals(4, counts.parentCounts[0]) // All = 4
+            assertEquals(1, counts.parentCounts[1]) // Available = 1 (staticAvail)
+            assertEquals(listOf("mp4", "webp", "jpg", "png"), counts.formatChips.map { it.key })
+
+            lib.setSort(Sort.ALBUM, asc = true)
+            val byAlbum = lib.buildTree(tracks)
+            assertEquals("Album Four", byAlbum[0].row.tracks.first().albumName)
+            assertEquals("Album One", byAlbum[1].row.tracks.first().albumName)
+            assertEquals("Album Three", byAlbum[2].row.tracks.first().albumName)
+            assertEquals("Album Two", byAlbum[3].row.tracks.first().albumName)
         } finally {
             AnimatedAvailability.clear()
         }
     }
 
     @Test
-    fun formatSubChipsFollowSelectedParentAndNormalizeExtensions() {
+    fun formatChipsStackAsIntersectionAndNormalizeExtensions() {
         val uri = TestUri("content://test/tree")
         val bothMp4Jpeg = Track(
             uri, "d1", "t1", "01.flac", "A  ·  Both Mp4 Jpeg",
@@ -84,81 +95,61 @@ class AlbumLibraryTest {
 
         try {
             val lib = AlbumLibrary()
+            lib.setSort(Sort.ALBUM, asc = true)
+            fun shown() = AlbumLibrary.visibleAlbums(lib.buildTree(tracks)).map { it.albumName }
 
-            // Animated parent shows only animated formats (MP4, WEBP)
-            assertTrue(lib.setParentFilter(Filter.ANIMATED))
+            // Format chips cover the whole library, animated and static (JPG includes .jpeg)
             var counts = lib.counts(tracks)
-            assertEquals(listOf("mp4" to 1, "webp" to 1), counts.formatChips.map { it.key to it.count })
-            assertEquals(listOf("MP4", "WEBP"), counts.formatChips.map { it.label })
-            assertEquals(listOf("Anim Webp", "Both Mp4 Jpeg"), AlbumLibrary.visibleAlbums(lib.buildTree(tracks)).map { it.albumName })
-
-            assertTrue(lib.setFormatFilter("webp"))
-            assertEquals(listOf("Anim Webp"), AlbumLibrary.visibleAlbums(lib.buildTree(tracks)).map { it.albumName })
-
-            // Static parent shows only static formats (JPG includes .jpeg and .jpg, plus PNG)
-            assertTrue(lib.setParentFilter(Filter.STATIC))
-            assertNull(lib.formatFilter)
-            counts = lib.counts(tracks)
-            assertEquals(listOf("jpg" to 2, "png" to 1), counts.formatChips.map { it.key to it.count })
-            assertTrue(lib.setFormatFilter("jpg"))
-            assertEquals(listOf("Avail Jpg", "Both Mp4 Jpeg"), AlbumLibrary.visibleAlbums(lib.buildTree(tracks)).map { it.albumName })
-
-            // Both parent shows all cover formats (animated + static) across albums with any cover
-            assertTrue(lib.setParentFilter(Filter.BOTH))
-            counts = lib.counts(tracks)
             assertEquals(listOf("mp4" to 1, "webp" to 1, "jpg" to 2, "png" to 1), counts.formatChips.map { it.key to it.count })
+            assertEquals(listOf("MP4", "WEBP", "JPG", "PNG"), counts.formatChips.map { it.label })
+            assertEquals(5, shown().size)
 
-            // Animated available parent shows static formats of available albums
-            assertTrue(lib.setParentFilter(Filter.ANIMATED_AVAILABLE))
+            // One format chip
+            assertTrue(lib.toggleFormatFilter("png"))
+            assertEquals(listOf("png"), lib.formatFilters)
+            assertTrue(lib.narrowed)
+            assertEquals(listOf("Static Png"), shown())
+
+            // Stacked format chips narrow together (AND); other chips count only albums that also match
+            assertTrue(lib.toggleFormatFilter("png"))
+            assertTrue(lib.toggleFormatFilter("jpg"))
+            assertEquals(listOf("jpg"), lib.formatFilters)
+            assertEquals(listOf("Avail Jpg", "Both Mp4 Jpeg"), shown())
             counts = lib.counts(tracks)
-            assertEquals(listOf("jpg" to 1), counts.formatChips.map { it.key to it.count })
+            assertEquals(listOf("mp4" to 1, "webp" to 0, "jpg" to 2, "png" to 0), counts.formatChips.map { it.key to it.count })
+            assertTrue(lib.toggleFormatFilter("mp4"))
+            assertEquals(listOf("jpg", "mp4"), lib.formatFilters)
+            assertEquals(listOf("Both Mp4 Jpeg"), shown())
+            assertTrue(lib.toggleFormatFilter("webp"))
+            assertTrue(shown().isEmpty())
 
-            // Query updates both parent and format counts
-            assertTrue(lib.setParentFilter(Filter.STATIC))
+            // Tapping a chosen chip removes it
+            assertTrue(lib.toggleFormatFilter("webp"))
+            assertTrue(lib.toggleFormatFilter("mp4"))
+            assertEquals(listOf("jpg"), lib.formatFilters)
+            assertEquals(listOf("Avail Jpg", "Both Mp4 Jpeg"), shown())
+
+            // Picking a parent clears the format chips
+            assertTrue(lib.setParentFilter(Filter.ANIMATED_AVAILABLE))
+            assertTrue(lib.formatFilters.isEmpty())
+            assertEquals(listOf("Avail Jpg"), shown())
+
+            // A format chip sends the parent back to All
+            assertTrue(lib.toggleFormatFilter("mp4"))
+            assertEquals(Filter.ALL, lib.parentFilter)
+            assertEquals(listOf("Both Mp4 Jpeg"), shown())
+
+            // Query updates parent and format counts; chosen chips stay listed with 0
             assertTrue(lib.updateQuery("avail"))
             counts = lib.counts(tracks)
-            assertEquals(1, counts.parentCounts[0]) // Both
-            assertEquals(1, counts.parentCounts[2]) // Animated available
-            assertEquals(1, counts.parentCounts[3]) // Static
-            assertEquals(listOf("jpg" to 1), counts.formatChips.map { it.key to it.count })
+            assertEquals(1, counts.parentCounts[0]) // All
+            assertEquals(1, counts.parentCounts[1]) // Available
+            assertEquals(listOf("mp4" to 0, "jpg" to 0), counts.formatChips.map { it.key to it.count })
 
-            // Clearing parent clears format filter
+            // Clearing parent clears format chips
             assertTrue(lib.setParentFilter(null))
-            assertNull(lib.formatFilter)
-            assertFalse(lib.inverted)
-
-            // Invert on Static returns albums without static covers and inverted format counts
-            assertTrue(lib.updateQuery(""))
-            assertTrue(lib.setParentFilter(Filter.STATIC))
-            assertTrue(lib.setInverted(true))
-            assertEquals(
-                listOf("Anim Webp", "None"),
-                AlbumLibrary.visibleAlbums(lib.buildTree(tracks)).map { it.albumName },
-            )
-            counts = lib.counts(tracks)
-            assertEquals(listOf("jpg" to 3, "png" to 4), counts.formatChips.map { it.key to it.count })
-
-            // Invert with format filter (Animated + mp4 inverted) keeps every album except Both Mp4 Jpeg
-            assertTrue(lib.setParentFilter(Filter.ANIMATED))
-            assertFalse(lib.inverted)
-            assertTrue(lib.setFormatFilter("mp4"))
-            assertTrue(lib.setInverted(true))
-            assertEquals(
-                listOf("Anim Webp", "Avail Jpg", "None", "Static Png"),
-                AlbumLibrary.visibleAlbums(lib.buildTree(tracks)).map { it.albumName },
-            )
-
-            // Invert on Both (any cover) keeps only albums with no cover
-            assertTrue(lib.setParentFilter(Filter.BOTH))
-            assertTrue(lib.setInverted(true))
-            assertEquals(
-                listOf("None"),
-                AlbumLibrary.visibleAlbums(lib.buildTree(tracks)).map { it.albumName },
-            )
-
-            // Clearing parent resets inverted
-            assertTrue(lib.setParentFilter(null))
-            assertFalse(lib.inverted)
+            assertTrue(lib.formatFilters.isEmpty())
+            assertFalse(lib.setParentFilter(null))
         } finally {
             AnimatedAvailability.clear()
         }

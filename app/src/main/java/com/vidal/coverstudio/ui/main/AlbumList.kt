@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -19,8 +20,11 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.interaction.Interaction
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
@@ -46,6 +50,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
@@ -57,7 +62,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -108,6 +112,7 @@ import com.vidal.coverstudio.model.AlbumItem
 import com.vidal.coverstudio.model.AlbumLibrary
 import com.vidal.coverstudio.model.Sort
 import com.vidal.coverstudio.model.Track
+import com.vidal.coverstudio.scan.CoverMetadata
 import com.vidal.coverstudio.ui.theme.AppMotion
 import com.vidal.coverstudio.ui.theme.LocalAppFonts
 import com.vidal.coverstudio.ui.theme.LocalAppSurfaces
@@ -202,8 +207,8 @@ internal fun AlbumList(
     hasFolders: Boolean,
     missingPermission: Boolean,
     scanning: Boolean,
-    awaitingAvailabilityCheck: Boolean,
-    revealing: Boolean,
+    showCheckPromptCard: Boolean,
+    checkingAvailability: Boolean,
     totalAlbumCount: Int,
     nf: NumberFormat,
     allTracks: List<Track>,
@@ -224,7 +229,7 @@ internal fun AlbumList(
     onPickFolders: () -> Unit,
     onRequestPermission: () -> Unit,
     onStartAvailabilityCheck: () -> Unit,
-    onSkipAvailabilityCheck: () -> Unit,
+    onDismissCheckPrompt: () -> Unit,
     onBindScrollUp: ((() -> Unit) -> Unit) = {},
 ) {
     val density = LocalDensity.current
@@ -349,6 +354,12 @@ internal fun AlbumList(
 
     val scope = rememberCoroutineScope()
     var scrollUpJob by remember { mutableStateOf<CoroutineJob?>(null) }
+    // The check prompt shrinks away in place before its list item goes, so the rows below
+    // follow it up instead of sliding over a fading card
+    val checkCardState = remember { MutableTransitionState(showCheckPromptCard) }
+    checkCardState.targetState = showCheckPromptCard
+    val checkCardInList = checkCardState.currentState || checkCardState.targetState
+    val headerOffset = if (checkCardInList) 1 else 0
 
     fun stepScrollUp() {
         curtain = null
@@ -361,23 +372,23 @@ internal fun AlbumList(
             return null
         }
         val topItem = listState.layoutInfo.visibleItemsInfo.firstOrNull {
-            it.index in flatItems.indices && it.offset + it.size > 4
+            (it.index - headerOffset) in flatItems.indices && it.offset + it.size > 4
         }
         var targetFlatIdx: Int? = if (topItem == null || flatItems.isEmpty()) {
             null
         } else {
-            val topFlatIdx = topItem.index
+            val topFlatIdx = topItem.index - headerOffset
             when (val topFlat = flatItems[topFlatIdx]) {
                 is FlatItem.Group -> if (topFlat.row.depth > 0) findParentGroupIdx(topFlatIdx - 1) else null
                 is FlatItem.Curtain -> flatItems.indexOfFirst { it.stableKey == "g:${topFlat.groupKey}" }.takeIf { it >= 0 }
             }
         }
         targetFlatIdx?.let { resolved ->
-            val vis = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == resolved }
+            val vis = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == resolved + headerOffset }
             val tGap = gapOf(resolved)
             if (vis != null && vis.offset + tGap >= -6) targetFlatIdx = null
         }
-        val targetIndex = targetFlatIdx ?: 0
+        val targetIndex = targetFlatIdx?.let { it + headerOffset } ?: 0
         val targetOffsetPx = targetFlatIdx?.let { gapOf(it) } ?: 0
         scrollUpJob?.cancel()
         scrollUpJob = scope.launch {
@@ -427,6 +438,29 @@ internal fun AlbumList(
                 bottom = maxOf(bottomDp + 4.dp, 100.dp),
             ),
         ) {
+            if (checkCardInList) {
+                item(key = "check_prompt", contentType = "check_prompt") {
+                    AnimatedVisibility(
+                        visibleState = checkCardState,
+                        enter = AppMotion.expandVertical(Alignment.Top),
+                        exit = AppMotion.shrinkVertical(Alignment.Top),
+                        modifier = Modifier.animateItem(
+                            fadeInSpec = motion.defaultEffectsSpec(),
+                            placementSpec = AppMotion.SpatialIntOffset,
+                            fadeOutSpec = null,
+                        ),
+                    ) {
+                        AvailabilityCheckCard(
+                            totalAlbumCount = totalAlbumCount,
+                            nf = nf,
+                            checking = checkingAvailability,
+                            onStartCheck = onStartAvailabilityCheck,
+                            onDismiss = onDismissCheckPrompt,
+                            modifier = Modifier.padding(bottom = 10.dp),
+                        )
+                    }
+                }
+            }
             itemsIndexed(flatItems, key = { _, it -> it.stableKey }, contentType = { _, it -> it.contentType }) { _, item ->
                 val overrideTopGapPx = if (item is FlatItem.Group && item.row.key == gapAnchorKey) {
                     with(density) { 3.dp.toPx() } + gapAnchorPx
@@ -438,13 +472,6 @@ internal fun AlbumList(
                         val animStatus = if (item.row.artist) null else remember(firstTrack.artistName, firstTrack.albumName, availVersion) {
                             AnimatedAvailability.statusOf(firstTrack.artistName, firstTrack.albumName)
                         }
-                        val rowModifier = if (revealing) {
-                            Modifier.animateItem(
-                                fadeInSpec = tween(200),
-                                placementSpec = AppMotion.SpatialIntOffset,
-                                fadeOutSpec = tween(120),
-                            )
-                        } else Modifier
                         RowOrAlbum(
                             row = item.row,
                             artistNode = artistNode,
@@ -463,7 +490,6 @@ internal fun AlbumList(
                             covers = covers,
                             isChecking = !item.row.artist && item.row.key in checkingSet,
                             animStatus = animStatus,
-                            modifier = rowModifier,
                             onToggleOpen = { handleToggleOpen(item.row.key) },
                             onSelectAlbum = { onSelectAlbum(AlbumLibrary.toAlbumItem(item.row)) },
                             onToggleAlbumSelection = { onToggleAlbumSelection(item.row.key) },
@@ -509,21 +535,15 @@ internal fun AlbumList(
                 }
             }
 
-            if (!hasFolders || missingPermission || awaitingAvailabilityCheck || (flatItems.isEmpty() && !(revealing && !library.narrowed))) {
+            if (!hasFolders || missingPermission || flatItems.isEmpty()) {
                 item(key = "empty") {
                     EmptyLibraryFooter(
                         noFolders = !hasFolders,
                         missingPermission = hasFolders && missingPermission,
                         scanning = scanning,
-                        awaitingAvailabilityCheck = awaitingAvailabilityCheck,
-                        revealing = revealing,
-                        totalAlbumCount = totalAlbumCount,
-                        nf = nf,
                         hasAnyTracks = allTracks.isNotEmpty(),
                         onPickFolders = onPickFolders,
                         onRequestPermission = onRequestPermission,
-                        onStartAvailabilityCheck = onStartAvailabilityCheck,
-                        onSkipAvailabilityCheck = onSkipAvailabilityCheck,
                         modifier = Modifier.animateItem(
                             fadeInSpec = motion.defaultEffectsSpec(),
                             placementSpec = AppMotion.SpatialIntOffset,
@@ -545,7 +565,8 @@ internal fun AlbumList(
                 bottomPad = maxOf(bottomDp + 8.dp, 20.dp),
                 onJump = { idx ->
                     curtain = null
-                    scope.launch { listState.scrollToItem(idx) }
+                    val dest = if (idx == 0) 0 else idx + headerOffset
+                    scope.launch { listState.scrollToItem(dest) }
                 },
                 modifier = Modifier.align(Alignment.TopEnd),
             )
@@ -794,10 +815,12 @@ private fun AlbumRow(
     @Suppress("UNUSED_EXPRESSION")
     renderTick
 
-    val hasStatic = row.tracks.any { it.hasStaticCover }
-    val hasAnim = row.tracks.any { it.hasAnimatedCover }
-    val animName = row.tracks.firstNotNullOfOrNull { it.animatedCoverName }
-    val staticName = row.tracks.firstNotNullOfOrNull { it.staticCoverName }
+    val animTrack = row.tracks.firstOrNull { it.animatedCoverName != null }
+    val staticTrack = row.tracks.firstOrNull { it.staticCoverName != null }
+    val hasStatic = staticTrack != null
+    val hasAnim = animTrack != null
+    val animName = animTrack?.animatedCoverName
+    val staticName = staticTrack?.staticCoverName
     val baseBg = if (row.depth > 0) surfaces.cardChild else surfaces.card
     val selT by animateFloatAsState(if (isSelected) 1f else 0f, motion.fastEffectsSpec(), label = "album sel")
     val cardBg = androidx.compose.ui.graphics.lerp(baseBg, surfaces.selection, selT)
@@ -842,13 +865,22 @@ private fun AlbumRow(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        if (hasAnim && animName != null) {
-                            val ext = animName.substringAfterLast('.').uppercase()
-                            CoverBadge("Animated · $ext", tones.successContainer, tones.success)
+                        if (animName != null && animTrack != null) {
+                            val label = CoverMetadata.formatAnimatedPill(
+                                fileName = animName,
+                                width = animTrack.animatedCoverWidth,
+                                height = animTrack.animatedCoverHeight,
+                                codec = animTrack.animatedCoverCodec,
+                            )
+                            CoverBadge(label, tones.successContainer, tones.success)
                         }
-                        if (hasStatic && staticName != null) {
-                            val ext = staticName.substringAfterLast('.').uppercase()
-                            CoverBadge("Static · $ext", tones.infoContainer, tones.info)
+                        if (staticName != null && staticTrack != null) {
+                            val label = CoverMetadata.formatStaticPill(
+                                fileName = staticName,
+                                width = staticTrack.staticCoverWidth,
+                                height = staticTrack.staticCoverHeight,
+                            )
+                            CoverBadge(label, tones.infoContainer, tones.info)
                         }
                         if (!hasAnim && !hasStatic) {
                             CoverBadge("No cover", surfaces.inset, colors.onSurfaceVariant)
@@ -1095,7 +1127,7 @@ private fun FastScrollbar(
         dragFraction = frac
         val target = when {
             frac <= 0.001f -> 0
-            frac >= 0.999f -> (totalItems - 1).coerceAtLeast(0)
+            frac >= 0.999f -> flatItems.lastIndex.coerceAtLeast(0)
             else -> (frac * flatItems.lastIndex.coerceAtLeast(0)).roundToInt().coerceIn(0, flatItems.lastIndex.coerceAtLeast(0))
         }
         onJump(target)
@@ -1226,12 +1258,123 @@ internal fun TrackCover(t: Track, byTags: Boolean, covers: CoverLoader, size: Dp
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun AvailabilityCheckCard(
+    totalAlbumCount: Int,
+    nf: NumberFormat,
+    checking: Boolean,
+    onStartCheck: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val view = LocalView.current
+    val scope = rememberCoroutineScope()
+    val offsetX = remember { Animatable(0f) }
+    var cardWidthPx by remember { mutableFloatStateOf(0f) }
+    var dismissed by remember { mutableStateOf(false) }
+
+    Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = colors.primaryContainer,
+        contentColor = colors.onPrimaryContainer,
+        modifier = modifier
+            .fillMaxWidth()
+            .onSizeChanged { cardWidthPx = it.width.toFloat() }
+            .graphicsLayer {
+                translationX = offsetX.value
+                val denom = (cardWidthPx * 0.7f).coerceAtLeast(180f)
+                alpha = (1f - abs(offsetX.value) / denom).coerceIn(0.15f, 1f)
+            }
+            .draggable(
+                orientation = Orientation.Horizontal,
+                enabled = !dismissed,
+                state = rememberDraggableState { delta ->
+                    scope.launch { offsetX.snapTo(offsetX.value + delta) }
+                },
+                onDragStopped = { velocity ->
+                    if (dismissed) return@draggable
+                    val threshold = (cardWidthPx * 0.35f).coerceAtLeast(120f)
+                    if (abs(offsetX.value) >= threshold || abs(velocity) >= 900f) {
+                        dismissed = true
+                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        val dir = if (offsetX.value != 0f) {
+                            if (offsetX.value > 0f) 1f else -1f
+                        } else {
+                            if (velocity >= 0f) 1f else -1f
+                        }
+                        val target = dir * (cardWidthPx.coerceAtLeast(360f) + 80f)
+                        scope.launch {
+                            offsetX.animateTo(target, tween(180))
+                            onDismiss()
+                        }
+                    } else {
+                        scope.launch { offsetX.animateTo(0f, AppMotion.SpatialFloat) }
+                    }
+                },
+            ),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(16.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                Box(
+                    Modifier.size(40.dp).background(colors.onPrimaryContainer.copy(alpha = 0.12f), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        painterResource(R.drawable.ic_search),
+                        contentDescription = null,
+                        tint = colors.onPrimaryContainer,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        nf.plural(totalAlbumCount, "album", "albums") + " found",
+                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold),
+                        color = colors.onPrimaryContainer,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        AvailabilityChecker.INTRO,
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp),
+                        color = colors.onPrimaryContainer.copy(alpha = 0.82f),
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            Button(
+                onClick = {
+                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    onStartCheck()
+                },
+                enabled = !checking && !dismissed,
+                shapes = ButtonDefaults.shapes(shape = CircleShape),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.primary,
+                    contentColor = colors.onPrimary,
+                ),
+                contentPadding = PaddingValues(horizontal = 18.dp),
+                modifier = Modifier.fillMaxWidth().height(44.dp),
+            ) {
+                Icon(painterResource(R.drawable.ic_search), contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    if (checking) "Checking availability…" else "Check availability for every album",
+                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
 private enum class EmptyState {
     NO_FOLDERS,
     MISSING_PERMISSION,
-    AWAITING_CHECK,
     NO_SONGS,
-    REVEALING_NO_MATCH,
     NOTHING_HERE,
 }
 
@@ -1241,29 +1384,20 @@ private fun EmptyLibraryFooter(
     noFolders: Boolean,
     missingPermission: Boolean,
     scanning: Boolean,
-    awaitingAvailabilityCheck: Boolean,
-    revealing: Boolean,
-    totalAlbumCount: Int,
-    nf: NumberFormat,
     hasAnyTracks: Boolean,
     onPickFolders: () -> Unit,
     onRequestPermission: () -> Unit,
-    onStartAvailabilityCheck: () -> Unit,
-    onSkipAvailabilityCheck: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
     val rawState: EmptyState? = when {
         noFolders -> EmptyState.NO_FOLDERS
         missingPermission -> EmptyState.MISSING_PERMISSION
-        awaitingAvailabilityCheck -> EmptyState.AWAITING_CHECK
         scanning -> null
         !hasAnyTracks -> EmptyState.NO_SONGS
-        revealing -> EmptyState.REVEALING_NO_MATCH
         else -> EmptyState.NOTHING_HERE
     }
     val shownState = rememberLastWhile(rawState != null, rawState) ?: return
-    val shownAlbumCount = rememberLastWhile(shownState == EmptyState.AWAITING_CHECK, totalAlbumCount)
 
     AnimatedContent(
         targetState = shownState,
@@ -1286,20 +1420,10 @@ private fun EmptyLibraryFooter(
                 "Media permission needed",
                 "Allow audio, image and video access so MediaStore can list your albums and existing covers instantly.",
             )
-            EmptyState.AWAITING_CHECK -> Triple(
-                R.drawable.ic_search,
-                nf.plural(shownAlbumCount, "album", "albums") + " found",
-                "${AvailabilityChecker.INTRO}\nYou can also run this check later in Settings › Downloads.",
-            )
             EmptyState.NO_SONGS -> Triple(
                 R.drawable.ic_music,
                 "No songs found",
                 "No audio files indexed inside the chosen folders yet.",
-            )
-            EmptyState.REVEALING_NO_MATCH -> Triple(
-                R.drawable.ic_search,
-                "No matches yet",
-                "Still checking your library…",
             )
             EmptyState.NOTHING_HERE -> Triple(
                 R.drawable.ic_check,
@@ -1307,9 +1431,7 @@ private fun EmptyLibraryFooter(
                 "Pick another filter to see the other albums.",
             )
         }
-        val centered = state == EmptyState.NO_FOLDERS ||
-            state == EmptyState.MISSING_PERMISSION ||
-            state == EmptyState.AWAITING_CHECK
+        val centered = state == EmptyState.NO_FOLDERS || state == EmptyState.MISSING_PERMISSION
         Column(
             Modifier.fillMaxWidth().padding(start = 24.dp, top = if (centered) 72.dp else 28.dp, end = 24.dp, bottom = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -1334,46 +1456,21 @@ private fun EmptyLibraryFooter(
             if (centered) {
                 Spacer(Modifier.height(18.dp))
                 FilledTonalButton(
-                    onClick = when (state) {
-                        EmptyState.NO_FOLDERS -> onPickFolders
-                        EmptyState.MISSING_PERMISSION -> onRequestPermission
-                        else -> onStartAvailabilityCheck
-                    },
+                    onClick = if (state == EmptyState.NO_FOLDERS) onPickFolders else onRequestPermission,
                     shapes = ButtonDefaults.shapes(shape = CircleShape),
                     contentPadding = PaddingValues(horizontal = 22.dp),
                     modifier = Modifier.height(48.dp),
                 ) {
                     Icon(
-                        painterResource(
-                            when (state) {
-                                EmptyState.NO_FOLDERS -> R.drawable.ic_add
-                                EmptyState.MISSING_PERMISSION -> R.drawable.ic_check
-                                else -> R.drawable.ic_search
-                            },
-                        ),
+                        painterResource(if (state == EmptyState.NO_FOLDERS) R.drawable.ic_add else R.drawable.ic_check),
                         contentDescription = null,
                         modifier = Modifier.size(20.dp),
                     )
                     Spacer(Modifier.width(10.dp))
                     Text(
-                        when (state) {
-                            EmptyState.NO_FOLDERS -> "Add folder"
-                            EmptyState.MISSING_PERMISSION -> "Grant access"
-                            else -> "Check availability for every album"
-                        },
+                        if (state == EmptyState.NO_FOLDERS) "Add folder" else "Grant access",
                         style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp),
                     )
-                }
-                if (state == EmptyState.AWAITING_CHECK) {
-                    Spacer(Modifier.height(8.dp))
-                    TextButton(
-                        onClick = onSkipAvailabilityCheck,
-                        shapes = ButtonDefaults.shapes(shape = CircleShape),
-                        contentPadding = PaddingValues(horizontal = 20.dp),
-                        modifier = Modifier.height(44.dp),
-                    ) {
-                        Text("Later", style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp))
-                    }
                 }
             }
         }

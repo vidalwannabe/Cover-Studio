@@ -108,7 +108,7 @@ object StaticCoverApi {
         artist: String,
         album: String,
         enabledSources: Set<StaticSource>,
-        perSource: Int = 6,
+        perSource: Int = 8,
         isCancelled: () -> Boolean = { false },
     ): List<StaticCoverCandidate> =
         searchAllCandidatesWithStatus(artist, album, enabledSources, perSource, isCancelled).candidates
@@ -118,10 +118,11 @@ object StaticCoverApi {
         artist: String,
         album: String,
         enabledSources: Set<StaticSource>,
-        perSource: Int = 6,
+        perSource: Int = 8,
         isCancelled: () -> Boolean = { false },
     ): StaticSearchResult {
-        val (lists, hadError) = searchEverySource(artist, album, enabledSources, isCancelled)
+        // The pick grid also gets other editions and releases, which cost one more request per source
+        val (lists, hadError) = searchEverySource(artist, album, enabledSources, isCancelled, moreCovers = true)
         val candidates = lists
             .flatMap { it.take(perSource) }
             .distinctBy { it.urlFor(StaticQuality.ORIGINAL) }
@@ -133,13 +134,14 @@ object StaticCoverApi {
         album: String,
         enabledSources: Set<StaticSource>,
         isCancelled: () -> Boolean,
+        moreCovers: Boolean = false,
     ): Pair<List<List<StaticCoverCandidate>>, Boolean> {
         if (enabledSources.isEmpty()) return emptyList<List<StaticCoverCandidate>>() to false
         val hadError = AtomicBoolean(false)
         val tasks = mutableListOf<Callable<List<StaticCoverCandidate>>>()
         if (StaticSource.ITUNES in enabledSources) {
             tasks += Callable {
-                runCatching { searchItunesAll(artist, album, isCancelled) }
+                runCatching { searchItunesAll(artist, album, isCancelled, withEditions = moreCovers) }
                     .onFailure { hadError.set(true) }
                     .getOrDefault(emptyList())
             }
@@ -153,7 +155,10 @@ object StaticCoverApi {
         }
         if (StaticSource.COVER_ART_ARCHIVE in enabledSources) {
             tasks += Callable {
-                runCatching { listOfNotNull(searchCoverArtArchive(artist, album, isCancelled)) }
+                runCatching {
+                    if (moreCovers) searchCoverArtArchiveAll(artist, album, isCancelled)
+                    else listOfNotNull(searchCoverArtArchive(artist, album, isCancelled))
+                }
                     .onFailure { hadError.set(true) }
                     .getOrDefault(emptyList())
             }
@@ -169,21 +174,38 @@ object StaticCoverApi {
     fun searchItunes(artist: String, album: String, isCancelled: () -> Boolean = { false }): StaticCoverCandidate? =
         searchItunesAll(artist, album, isCancelled).firstOrNull()
 
-    fun searchItunesAll(artist: String, album: String, isCancelled: () -> Boolean = { false }): List<StaticCoverCandidate> {
+    fun searchItunesAll(
+        artist: String,
+        album: String,
+        isCancelled: () -> Boolean = { false },
+        withEditions: Boolean = false,
+    ): List<StaticCoverCandidate> {
         val main = AlbumQueryUtil.mainArtist(artist)
         val cleanAlb = AlbumQueryUtil.cleanAlbum(album)
         val term = if (main.isNotEmpty()) "$main $cleanAlb" else cleanAlb
         if (term.isBlank()) return emptyList()
         val url = "https://itunes.apple.com/search?term=${URLEncoder.encode(term, "UTF-8")}&media=music&entity=album&limit=10"
         val body = Net.getText(url, label = "iTunes", pace = itunesPacer, isCancelled = isCancelled) ?: return emptyList()
-        return parseItunesAll(body, artist, album)
+        val found = parseItunesAll(body, artist, album)
+        if (!withEditions || isCancelled()) return found
+        // Other editions of the same album (deluxe, remaster, explicit) from the artist's catalog,
+        // which the search often leaves out; only titles that match once edition tags are removed
+        val artistId = runCatching { parseItunesSearchLookup(body, artist, album).fallbackArtistId }.getOrNull()
+            ?: return found
+        val lookupUrl = "https://itunes.apple.com/lookup?id=$artistId&entity=album&limit=200"
+        val lookupBody = runCatching { Net.getText(lookupUrl, label = "iTunes", pace = itunesPacer, isCancelled = isCancelled) }
+            .getOrNull() ?: return found
+        val editions = runCatching { parseItunesAll(lookupBody, artist, album, minScore = 2) }.getOrDefault(emptyList())
+        return (found + editions)
+            .distinctBy { it.urlFor(StaticQuality.ORIGINAL) }
+            .sortedByDescending { it.matchScore }
     }
 
     fun parseItunesResponse(body: String, artist: String, album: String): StaticCoverCandidate? =
         parseItunesAll(body, artist, album).firstOrNull()
 
     /** All matching iTunes albums, best match first. */
-    fun parseItunesAll(body: String, artist: String, album: String): List<StaticCoverCandidate> {
+    fun parseItunesAll(body: String, artist: String, album: String, minScore: Int = 0): List<StaticCoverCandidate> {
         val arr = JSONObject(body).optJSONArray("results") ?: return emptyList()
         val out = ArrayList<StaticCoverCandidate>()
         for (i in 0 until arr.length()) {
@@ -194,6 +216,7 @@ object StaticCoverApi {
             if (!AlbumQueryUtil.sameArtist(candArtist, artist)) continue
             val score = AlbumQueryUtil.albumMatchScore(candAlbum, album)
             if (score <= 0 && artist.isNotBlank()) continue
+            if (score < minScore) continue
             val urls = mapOf(
                 StaticQuality.ORIGINAL to replaceItunesSize(art100, 3000),
                 StaticQuality.Q1500 to replaceItunesSize(art100, 1500),
@@ -440,6 +463,69 @@ object StaticCoverApi {
         val caaUrl = "https://coverartarchive.org/release-group/${rg.id}"
         val caaBody = Net.getText(caaUrl, label = "Cover Art Archive", isCancelled = isCancelled) ?: return null
         return parseCaaImages(caaBody, rg.title, rg.artist, rg.score)
+    }
+
+    /**
+     * Front covers of the best matching release group: the group's own cover first, then the front
+     * cover of each of its releases (other countries, reissues, deluxe editions), up to [maxReleases].
+     */
+    fun searchCoverArtArchiveAll(
+        artist: String,
+        album: String,
+        isCancelled: () -> Boolean = { false },
+        maxReleases: Int = 8,
+    ): List<StaticCoverCandidate> {
+        val main = AlbumQueryUtil.mainArtist(artist)
+        val cleanAlb = AlbumQueryUtil.cleanAlbum(album)
+        if (cleanAlb.isBlank()) return emptyList()
+        val q = if (main.isNotEmpty()) {
+            "artist:\"${escapeMb(main)}\" AND releasegroup:\"${escapeMb(cleanAlb)}\""
+        } else {
+            "releasegroup:\"${escapeMb(cleanAlb)}\""
+        }
+        val mbUrl = "https://musicbrainz.org/ws/2/release-group/?query=${URLEncoder.encode(q, "UTF-8")}&fmt=json&limit=5"
+        val mbBody = Net.getText(mbUrl, label = "MusicBrainz", pace = mbPacer, isCancelled = isCancelled) ?: return emptyList()
+        val rg = parseMusicBrainzReleaseGroup(mbBody, artist, album) ?: return emptyList()
+        val caaBody = Net.getText("https://coverartarchive.org/release-group/${rg.id}", label = "Cover Art Archive", isCancelled = isCancelled)
+        val groupCover = caaBody?.let { runCatching { parseCaaImages(it, rg.title, rg.artist, rg.score) }.getOrNull() }
+        if (isCancelled()) return listOfNotNull(groupCover)
+        val relUrl = "https://musicbrainz.org/ws/2/release?release-group=${rg.id}&fmt=json&limit=50"
+        val relBody = runCatching { Net.getText(relUrl, label = "MusicBrainz", pace = mbPacer, isCancelled = isCancelled) }.getOrNull()
+        val releases = relBody?.let { runCatching { parseMusicBrainzReleaseCovers(it, rg) }.getOrNull() }.orEmpty()
+        // The group's cover belongs to one of its releases: skip that release so it isn't listed twice
+        val groupRelease = groupCover?.urlFor(StaticQuality.ORIGINAL)?.let { caaReleaseId.find(it)?.groupValues?.get(1) }
+        return listOfNotNull(groupCover) + releases
+            .filter { it.first != groupRelease }
+            .take(maxReleases)
+            .map { it.second }
+    }
+
+    private val caaReleaseId = Regex("coverartarchive\\.org/release/([0-9a-f-]{36})/")
+
+    /** Releases of [rg] with a front cover on Cover Art Archive, as (release id, candidate). */
+    internal fun parseMusicBrainzReleaseCovers(body: String, rg: MbReleaseGroup): List<Pair<String, StaticCoverCandidate>> {
+        val arr = JSONObject(body).optJSONArray("releases") ?: return emptyList()
+        val out = ArrayList<Pair<String, StaticCoverCandidate>>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val id = o.optNonBlank("id") ?: continue
+            if (o.optJSONObject("cover-art-archive")?.optBoolean("front", false) != true) continue
+            val base = "https://coverartarchive.org/release/$id"
+            out += id to StaticCoverCandidate(
+                source = StaticSource.COVER_ART_ARCHIVE,
+                title = o.optNonBlank("title") ?: rg.title,
+                artist = rg.artist,
+                previewUrl = "$base/front-500",
+                urlsByQuality = mapOf(
+                    StaticQuality.ORIGINAL to "$base/front",
+                    StaticQuality.Q1500 to "$base/front",
+                    StaticQuality.Q1000 to "$base/front-1200",
+                    StaticQuality.Q600 to "$base/front-500",
+                ),
+                matchScore = rg.score,
+            )
+        }
+        return out
     }
 
     private fun escapeMb(s: String): String = s.replace("\"", "\\\"")

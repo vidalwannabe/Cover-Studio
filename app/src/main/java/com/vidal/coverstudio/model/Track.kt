@@ -18,6 +18,11 @@ class Track(
     @Volatile var mtime: Long = 0,
     val trackCount: Int = 1,
     @Volatile var staticMediaId: Long? = null,
+    @Volatile var staticCoverWidth: Int = 0,
+    @Volatile var staticCoverHeight: Int = 0,
+    @Volatile var animatedCoverWidth: Int = 0,
+    @Volatile var animatedCoverHeight: Int = 0,
+    @Volatile var animatedCoverCodec: String? = null,
 ) {
     var root: String = ""
 

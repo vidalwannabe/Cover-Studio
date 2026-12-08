@@ -1,10 +1,13 @@
 package com.vidal.coverstudio.scan
 
 import android.content.ContentResolver
+import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import com.vidal.coverstudio.util.AppPrefs
 import java.io.InputStream
+import java.util.Locale
 
 object CoverFiles {
     val STATIC_COVER_NAMES = listOf(
@@ -16,6 +19,25 @@ object CoverFiles {
     val ANIMATED_COVER_NAMES = listOf(
         "cover.mp4", "cover.webp", "folder.mp4", "folder.webp",
     )
+
+    fun staticCoverNames(customBase: String? = null): List<String> {
+        val base = customBase?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (base.isEmpty()) return STATIC_COVER_NAMES
+        return (listOf("$base.jpg", "$base.jpeg", "$base.png", "$base.webp") + STATIC_COVER_NAMES).distinct()
+    }
+
+    fun animatedCoverNames(customBase: String? = null): List<String> {
+        val base = customBase?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (base.isEmpty()) return ANIMATED_COVER_NAMES
+        return (listOf("$base.mp4", "$base.webp") + ANIMATED_COVER_NAMES).distinct()
+    }
+
+    fun staticCoverNames(prefs: SharedPreferences): List<String> = staticCoverNames(AppPrefs.staticName(prefs))
+
+    fun animatedCoverNames(prefs: SharedPreferences): List<String> = animatedCoverNames(AppPrefs.animName(prefs))
+
+    fun allCoverNames(prefs: SharedPreferences): Set<String> =
+        (staticCoverNames(prefs) + animatedCoverNames(prefs)).toSet()
 
     fun mimeOrNull(fileName: String?): String? = when (fileName?.substringAfterLast('.', "")?.lowercase()) {
         "mp4" -> "video/mp4"

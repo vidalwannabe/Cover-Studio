@@ -85,6 +85,7 @@ import com.vidal.coverstudio.net.AnimatedQualityPref
 import com.vidal.coverstudio.net.StaticCoverCandidate
 import com.vidal.coverstudio.net.StaticFormat
 import com.vidal.coverstudio.net.StaticQuality
+import com.vidal.coverstudio.net.StaticSource
 import com.vidal.coverstudio.ui.components.FloatingReportCard
 import com.vidal.coverstudio.ui.components.FloatingTogglePill
 import com.vidal.coverstudio.ui.components.SegmentedTwoOptionBar
@@ -154,25 +155,23 @@ internal fun BatchDownloadDock(
     val shownCount = rememberLastWhile(mainVisible && selectedAlbums.isNotEmpty(), selectedAlbums.size.coerceAtLeast(1))
     val running = rememberLastWhile(mainVisible, anyRunning)
     val checkingRun = rememberLastWhile(mainVisible, checkState.running && !batchState.running)
-    val revealModeRun = rememberLastWhile(mainVisible, checkState.running && checkState.revealMode && !batchState.running)
-    val hideStopButton = running && checkingRun && revealModeRun
     val shownAvailableCount = rememberLastWhile(showFirstCheckPrompt, checkState.available.coerceAtLeast(1))
 
     var stopRequested by remember { mutableStateOf(false) }
     LaunchedEffect(anyRunning) { if (!anyRunning) stopRequested = false }
 
     // Settings live in another activity: follow them so defaults reflect changes without a restart
-    val animEnabled = rememberPref(prefs) { AppPrefs.animEnabled(this) }
     val defAnimQuality = rememberPref(prefs) { AppPrefs.animQuality(this) }
     val defAnimFormat = rememberPref(prefs) { AppPrefs.animFormat(this) }
     val defAnimTall = rememberPref(prefs) { AppPrefs.animTall(this) }
+    val defStaticName = rememberPref(prefs) { AppPrefs.staticName(this) }
     val defStaticQuality = rememberPref(prefs) { AppPrefs.staticQuality(this) }
     val defStaticFormat = rememberPref(prefs) { AppPrefs.staticFormat(this) }
-    val enabledStaticSources = rememberPref(prefs) { AppPrefs.enabledStaticSources(this) }
+    val enabledStaticSources = remember { StaticSource.entries.toSet() }
 
     val missingAnimated by AnimatedAvailability.missing.collectAsState()
     // Animated stays unavailable while every selected album is known to have no animated artwork
-    val animatedAllowed = animEnabled && (selectedAlbums.isEmpty() || selectedAlbums.any { AnimatedAvailability.keyOf(it) !in missingAnimated })
+    val animatedAllowed = selectedAlbums.isEmpty() || selectedAlbums.any { AnimatedAvailability.keyOf(it) !in missingAnimated }
     var coverMode by remember { mutableStateOf(BatchCoverMode.ANIMATED) }
     LaunchedEffect(selectedAlbums.isEmpty()) { if (selectedAlbums.isEmpty()) coverMode = BatchCoverMode.ANIMATED }
     LaunchedEffect(animatedAllowed) {
@@ -349,6 +348,7 @@ internal fun BatchDownloadDock(
                                     total = batchState.total,
                                     quality = staticQuality,
                                     format = staticFormat,
+                                    fileNameBase = defStaticName,
                                     onPick = { CoverDownloadManager.pickBatchCover(it) },
                                     onSkip = { CoverDownloadManager.skipBatchCover() },
                                     onStop = {
@@ -377,7 +377,6 @@ internal fun BatchDownloadDock(
                                             detail = "${minOf(checkState.done + 1, checkState.total.coerceAtLeast(1))} of ${checkState.total}" +
                                                 (checkState.currentAlbum.takeIf { it.isNotBlank() }?.let { "  ·  $it" } ?: ""),
                                             indeterminate = checkState.done == 0,
-                                            bottomPadding = if (hideStopButton) 4.dp else 12.dp,
                                         ) else CoverProgressPanel(
                                             fraction = if (batchState.total == 0) 0f else (batchState.done + batchState.albumProgress) / batchState.total,
                                             title = when {
@@ -405,13 +404,11 @@ internal fun BatchDownloadDock(
                                 ) {
                                     CoverOptions(
                                         coverMode = coverMode,
-                                        animatedEnabled = animatedAllowed,
                                         animQuality = animQuality,
                                         animFormat = animFormat,
                                         animTall = animTall,
                                         staticQuality = staticQuality,
                                         staticFormat = staticFormat,
-                                        onSelectMode = { coverMode = it },
                                         onSelectAnimQuality = { animQuality = it },
                                         onSelectAnimFormat = { animFormat = it },
                                         onSelectAnimTall = { animTall = it },
@@ -420,19 +417,27 @@ internal fun BatchDownloadDock(
                                     )
                                 }
 
+                                // Mode selector stays visible while compact and sits right above the actions when expanded
                                 AnimatedVisibility(
-                                    visible = !hideStopButton,
-                                    enter = AppMotion.expandVertical(Alignment.Top),
-                                    exit = AppMotion.shrinkVertical(Alignment.Top),
+                                    visible = !running,
+                                    enter = AppMotion.expandVertical(Alignment.Bottom),
+                                    exit = AppMotion.shrinkVertical(Alignment.Bottom),
                                 ) {
+                                    DockModeBar(
+                                        coverMode = coverMode,
+                                        animatedEnabled = animatedAllowed,
+                                        onSelectMode = { coverMode = it },
+                                        modifier = Modifier.padding(bottom = 10.dp),
+                                    )
+                                }
+
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Box(Modifier.weight(1f)) {
                                 DockMainButton(
                                     running = running,
                                     stopping = running && stopRequested,
-                                    enabled = running || coverMode == BatchCoverMode.ANIMATED || enabledStaticSources.isNotEmpty(),
+                                    enabled = true,
                                     label = when {
-                                        coverMode == BatchCoverMode.STATIC && enabledStaticSources.isEmpty() -> "Static sources off in Settings"
                                         coverMode == BatchCoverMode.ANIMATED -> "Download $shownCount animated"
                                         else -> "Download $shownCount static"
                                     },
@@ -458,7 +463,7 @@ internal fun BatchDownloadDock(
                                         Spacer(Modifier.width(2.dp))
                                         PickCoverButton(
                                             onClick = { startDownload(true) },
-                                            enabled = enabledStaticSources.isNotEmpty(),
+                                            enabled = true,
                                             height = 56.dp,
                                             contentDescription = "Choose the cover of each of the $shownCount albums",
                                         )
@@ -483,7 +488,6 @@ internal fun BatchDownloadDock(
                                             Icon(painterResource(R.drawable.ic_delete), contentDescription = "Delete covers", modifier = Modifier.size(22.dp))
                                         }
                                     }
-                                }
                                 }
                                 }
                             }
@@ -639,27 +643,15 @@ private fun SelectionDockRow(
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun CoverOptions(
+private fun DockModeBar(
     coverMode: BatchCoverMode,
     animatedEnabled: Boolean,
-    animQuality: AnimatedQualityPref,
-    animFormat: AnimatedFormat,
-    animTall: Boolean,
-    staticQuality: StaticQuality,
-    staticFormat: StaticFormat,
     onSelectMode: (BatchCoverMode) -> Unit,
-    onSelectAnimQuality: (AnimatedQualityPref) -> Unit,
-    onSelectAnimFormat: (AnimatedFormat) -> Unit,
-    onSelectAnimTall: (Boolean) -> Unit,
-    onSelectStaticQuality: (StaticQuality) -> Unit,
-    onSelectStaticFormat: (StaticFormat) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
     val fg = colors.onPrimaryContainer
-    val tint = colors.onPrimaryContainer.copy(alpha = 0.12f)
-    val pickerColors = ButtonDefaults.filledTonalButtonColors(containerColor = tint, contentColor = fg)
-
-    Column(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
+    Box(modifier.fillMaxWidth()) {
         SegmentedTwoOptionBar(
             firstSelected = coverMode == BatchCoverMode.ANIMATED,
             onSelectFirst = { onSelectMode(BatchCoverMode.ANIMATED) },
@@ -683,9 +675,30 @@ private fun CoverOptions(
             fontSize = 13.5.sp,
             horizontalPadding = 10.dp,
         )
+    }
+}
 
-        Spacer(Modifier.height(8.dp))
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun CoverOptions(
+    coverMode: BatchCoverMode,
+    animQuality: AnimatedQualityPref,
+    animFormat: AnimatedFormat,
+    animTall: Boolean,
+    staticQuality: StaticQuality,
+    staticFormat: StaticFormat,
+    onSelectAnimQuality: (AnimatedQualityPref) -> Unit,
+    onSelectAnimFormat: (AnimatedFormat) -> Unit,
+    onSelectAnimTall: (Boolean) -> Unit,
+    onSelectStaticQuality: (StaticQuality) -> Unit,
+    onSelectStaticFormat: (StaticFormat) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val fg = colors.onPrimaryContainer
+    val tint = colors.onPrimaryContainer.copy(alpha = 0.12f)
+    val pickerColors = ButtonDefaults.filledTonalButtonColors(containerColor = tint, contentColor = fg)
 
+    Column(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
         AnimatedContent(
             targetState = coverMode,
             transitionSpec = {
@@ -844,6 +857,7 @@ private fun BatchPickPanel(
     total: Int,
     quality: StaticQuality,
     format: StaticFormat,
+    fileNameBase: String,
     onPick: (StaticCoverCandidate) -> Unit,
     onSkip: () -> Unit,
     onStop: () -> Unit,
@@ -870,7 +884,7 @@ private fun BatchPickPanel(
             overflow = TextOverflow.Ellipsis,
         )
         Text(
-            (if (n == 1) "1 cover found" else "$n covers found") + "  ·  saves as cover.${format.ext}",
+            (if (n == 1) "1 cover found" else "$n covers found") + "  ·  saves as $fileNameBase.${format.ext}",
             style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
             color = colors.onSurfaceVariant,
             maxLines = 1,

@@ -123,6 +123,18 @@ object ArtworkM8tecApi {
         )
     }
 
+    internal fun matchesSearchResponse(json: JSONObject, targetArtist: String, targetAlbum: String): Boolean {
+        val respArtist = json.optNonBlank("artist")
+        if (respArtist != null && targetArtist.isNotBlank() && !AlbumQueryUtil.sameArtist(respArtist, targetArtist)) {
+            return false
+        }
+        val respAlbum = json.optNonBlank("album")
+        if (respAlbum != null && targetAlbum.isNotBlank() && AlbumQueryUtil.albumMatchScore(respAlbum, targetAlbum) < 2) {
+            return false
+        }
+        return true
+    }
+
     private fun <T> forEachSearchHit(
         artist: String,
         album: String,
@@ -139,8 +151,14 @@ object ArtworkM8tecApi {
                 QueryResponse.Empty -> false to null
                 is QueryResponse.Json -> false to handle(res)
             }
+        fun handleSearchResponse(res: QueryResponse): Pair<Boolean, T?> =
+            if (res is QueryResponse.Json && !matchesSearchResponse(res.json, artist, album)) {
+                false to null
+            } else {
+                handleResponse(res)
+            }
         for ((art, alb) in tried) {
-            val (rateLimited, value) = handleResponse(querySearchJson(art, alb, pace, isCancelled))
+            val (rateLimited, value) = handleSearchResponse(querySearchJson(art, alb, pace, isCancelled))
             if (rateLimited) return SearchOutcome.RateLimited
             if (value != null) return SearchOutcome.Hit(value)
         }
@@ -158,7 +176,7 @@ object ArtworkM8tecApi {
                 val canonAlb = canonical.title.trim()
                 val alreadyTried = tried.any { (a, b) -> a.equals(canonArt, true) && b.equals(canonAlb, true) }
                 if (!alreadyTried && canonArt.isNotEmpty() && canonAlb.isNotEmpty()) {
-                    val (rateLimited, value) = handleResponse(querySearchJson(canonArt, canonAlb, pace, isCancelled))
+                    val (rateLimited, value) = handleSearchResponse(querySearchJson(canonArt, canonAlb, pace, isCancelled))
                     if (rateLimited) return SearchOutcome.RateLimited
                     if (value != null) return SearchOutcome.Hit(value)
                 }

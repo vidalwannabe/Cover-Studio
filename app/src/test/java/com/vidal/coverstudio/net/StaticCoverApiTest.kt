@@ -1,7 +1,10 @@
 package com.vidal.coverstudio.net
 
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class StaticCoverApiTest {
@@ -37,6 +40,42 @@ class StaticCoverApiTest {
         assertNotNull(caa)
         assertEquals("https://coverartarchive.org/release/abc/123.jpg", caa!!.urlFor(StaticQuality.ORIGINAL))
         assertEquals("https://coverartarchive.org/release/abc/123-1200.jpg", caa.urlFor(StaticQuality.Q1000))
+    }
+
+    @Test
+    fun artistCatalogEditionsKeepOnlySameAlbum() {
+        val lookupJson = """
+            {"resultCount":4,"results":[
+              {"wrapperType":"artist","artistName":"Eminem","artistId":111051},
+              {"wrapperType":"collection","artistName":"Eminem","collectionName":"The Marshall Mathers LP (25th Anniversary)","artworkUrl100":"https://x/a/100x100bb.jpg"},
+              {"wrapperType":"collection","artistName":"Eminem","collectionName":"The Marshall Mathers LP","artworkUrl100":"https://x/b/100x100bb.jpg"},
+              {"wrapperType":"collection","artistName":"Eminem","collectionName":"The Marshall Mathers LP2","artworkUrl100":"https://x/c/100x100bb.jpg"}
+            ]}
+        """.trimIndent()
+        val editions = StaticCoverApi.parseItunesAll(lookupJson, "Eminem", "The Marshall Mathers LP", minScore = 2)
+        assertEquals(
+            listOf("The Marshall Mathers LP", "The Marshall Mathers LP (25th Anniversary)"),
+            editions.map { it.title },
+        )
+    }
+
+    @Test
+    fun releaseCoversListOnlyReleasesWithFrontArt() {
+        val body = """
+            {"releases":[
+              {"id":"11111111-1111-1111-1111-111111111111","title":"Living Things","cover-art-archive":{"front":true,"count":2}},
+              {"id":"22222222-2222-2222-2222-222222222222","title":"Living Things","cover-art-archive":{"front":false,"count":0}},
+              {"id":"33333333-3333-3333-3333-333333333333","title":"Living Things (Japan)","cover-art-archive":{"front":true,"count":1}}
+            ]}
+        """.trimIndent()
+        val rg = StaticCoverApi.MbReleaseGroup("rg", "Living Things", "Linkin Park", 3)
+        val covers = StaticCoverApi.parseMusicBrainzReleaseCovers(body, rg)
+        assertEquals(listOf("11111111-1111-1111-1111-111111111111", "33333333-3333-3333-3333-333333333333"), covers.map { it.first })
+        val (_, japan) = covers[1]
+        assertEquals(StaticSource.COVER_ART_ARCHIVE, japan.source)
+        assertEquals("Living Things (Japan)", japan.title)
+        assertEquals("https://coverartarchive.org/release/33333333-3333-3333-3333-333333333333/front", japan.urlFor(StaticQuality.ORIGINAL))
+        assertEquals("https://coverartarchive.org/release/33333333-3333-3333-3333-333333333333/front-1200", japan.urlFor(StaticQuality.Q1000))
     }
 
     @Test
@@ -176,5 +215,99 @@ class StaticCoverApiTest {
             "Life After Death",
         )
         assertEquals(listOf(1627155341L, 906888433L, 906586710L), rankedBig.map { it.collectionId })
+    }
+
+    @Test
+    fun distinguishesSymbolOnlyAndNonLatinAlbumTitles() {
+        assertEquals(0, AlbumQueryUtil.albumMatchScore("", ""))
+        assertEquals(0, AlbumQueryUtil.albumMatchScore("   ", "÷"))
+        assertEquals(0, AlbumQueryUtil.albumMatchScore("÷", "   "))
+        assertEquals(0, AlbumQueryUtil.albumMatchScore("- (Deluxe)", "÷ (Deluxe)"))
+        assertEquals(0, AlbumQueryUtil.albumMatchScore("- (Deluxe)", "÷"))
+        assertEquals(0, AlbumQueryUtil.albumMatchScore("=", "÷"))
+        assertEquals(0, AlbumQueryUtil.albumMatchScore("+", "-"))
+        assertEquals(0, AlbumQueryUtil.albumMatchScore("+", "="))
+        assertEquals(0, AlbumQueryUtil.albumMatchScore("+-=÷× (Tour Collection)", "÷"))
+        assertEquals(0, AlbumQueryUtil.albumMatchScore("+-=÷× (Tour Collection)", "×"))
+        assertEquals(0, AlbumQueryUtil.albumMatchScore("?", "!"))
+        assertEquals(0, AlbumQueryUtil.albumMatchScore("( )", "÷"))
+
+        assertEquals(3, AlbumQueryUtil.albumMatchScore("÷ (Deluxe)", "÷ (Deluxe)"))
+        assertEquals(2, AlbumQueryUtil.albumMatchScore("÷ (Deluxe)", "÷"))
+        assertEquals(2, AlbumQueryUtil.albumMatchScore("÷", "÷ (Deluxe)"))
+
+        // Unicode minus / dashes match ASCII hyphen
+        assertEquals(3, AlbumQueryUtil.albumMatchScore("-", "−"))
+        assertEquals(2, AlbumQueryUtil.albumMatchScore("- (Deluxe)", "−"))
+
+        // Standalone multiplication sign matches 'x' without colliding with remixes or tour collection
+        assertEquals(3, AlbumQueryUtil.albumMatchScore("x", "×"))
+        assertEquals(1, AlbumQueryUtil.albumMatchScore("x (Wembley Edition)", "×"))
+        assertEquals(0, AlbumQueryUtil.albumMatchScore("Shape of You (Latin Remix)", "×"))
+
+        // Non-Latin titles (e.g. Japanese) are preserved rather than collapsing to ""
+        assertEquals(3, AlbumQueryUtil.albumMatchScore("初恋", "初恋"))
+        assertEquals(0, AlbumQueryUtil.albumMatchScore("初恋", "宇多田"))
+    }
+
+    @Test
+    fun ranksEdSheeranSymbolEditionsWithoutCrossAlbumCollisions() {
+        val searchJson = """
+            {"resultCount":5,"results":[
+              {"wrapperType":"collection","collectionId":1193701079,"artistId":183313439,"artistName":"Ed Sheeran","collectionName":"÷ (Deluxe)","collectionViewUrl":"https://music.apple.com/us/album/deluxe/1193701079?uo=4","collectionExplicitness":"notExplicit"},
+              {"wrapperType":"collection","collectionId":1193700601,"artistId":183313439,"artistName":"Ed Sheeran","collectionName":"÷","collectionViewUrl":"https://music.apple.com/us/album/1193700601?uo=4","collectionExplicitness":"notExplicit"},
+              {"wrapperType":"collection","collectionId":1673804537,"artistId":183313439,"artistName":"Ed Sheeran","collectionName":"- (Deluxe)","collectionViewUrl":"https://music.apple.com/us/album/deluxe/1673804537?uo=4","collectionExplicitness":"notExplicit"},
+              {"wrapperType":"collection","collectionId":1581087024,"artistId":183313439,"artistName":"Ed Sheeran","collectionName":"=","collectionViewUrl":"https://music.apple.com/us/album/1581087024?uo=4","collectionExplicitness":"notExplicit"},
+              {"wrapperType":"collection","collectionId":1766261100,"artistId":183313439,"artistName":"Ed Sheeran","collectionName":"+-=÷× (Tour Collection)","collectionViewUrl":"https://music.apple.com/us/album/tour-collection/1766261100?uo=4","collectionExplicitness":"explicit"}
+            ]}
+        """.trimIndent()
+        val lookupDivide = StaticCoverApi.parseItunesSearchLookup(searchJson, "Ed Sheeran", "÷")
+        assertEquals(listOf(1193700601L, 1193701079L), lookupDivide.refs.map { it.collectionId })
+
+        val edCollections = listOf(
+            ItunesArtistCollection(1193701079L, 183313439L, "Ed Sheeran", "÷ (Deluxe)", "https://music.apple.com/us/album/deluxe/1193701079", false),
+            ItunesArtistCollection(1193700601L, 183313439L, "Ed Sheeran", "÷", "https://music.apple.com/us/album/1193700601", false),
+            ItunesArtistCollection(1673804537L, 183313439L, "Ed Sheeran", "- (Deluxe)", "https://music.apple.com/us/album/deluxe/1673804537", false),
+            ItunesArtistCollection(1673798437L, 183313439L, "Ed Sheeran", "-", "https://music.apple.com/us/album/1673798437", false),
+            ItunesArtistCollection(1581087024L, 183313439L, "Ed Sheeran", "=", "https://music.apple.com/us/album/1581087024", false),
+            ItunesArtistCollection(448213992L, 183313439L, "Ed Sheeran", "+ (Deluxe Version)", "https://music.apple.com/us/album/deluxe-version/448213992", false),
+            ItunesArtistCollection(448214084L, 183313439L, "Ed Sheeran", "+", "https://music.apple.com/us/album/448214084", false),
+            ItunesArtistCollection(858518077L, 183313439L, "Ed Sheeran", "x", "https://music.apple.com/us/album/x/858518077", false),
+            ItunesArtistCollection(1766261100L, 183313439L, "Ed Sheeran", "+-=÷× (Tour Collection)", "https://music.apple.com/us/album/tour-collection/1766261100", false),
+        )
+
+        val rankedDivide = StaticCoverApi.rankEditionUrls(lookupDivide.refs, edCollections, "Ed Sheeran", "÷")
+        assertEquals(listOf(1193701079L, 1193700601L), rankedDivide.map { it.collectionId })
+
+        val rankedSubtract = StaticCoverApi.rankEditionUrls(emptyList(), edCollections, "Ed Sheeran", "-")
+        assertEquals(listOf(1673804537L, 1673798437L), rankedSubtract.map { it.collectionId })
+
+        val rankedEquals = StaticCoverApi.rankEditionUrls(emptyList(), edCollections, "Ed Sheeran", "=")
+        assertEquals(listOf(1581087024L), rankedEquals.map { it.collectionId })
+
+        val rankedPlus = StaticCoverApi.rankEditionUrls(emptyList(), edCollections, "Ed Sheeran", "+")
+        assertEquals(listOf(448213992L, 448214084L), rankedPlus.map { it.collectionId })
+
+        val rankedMultiply = StaticCoverApi.rankEditionUrls(emptyList(), edCollections, "Ed Sheeran", "×")
+        assertEquals(listOf(858518077L), rankedMultiply.map { it.collectionId })
+    }
+
+    @Test
+    fun validatesM8tecSearchResponsesAgainstRequestedArtistAndAlbum() {
+        val wrongSubtract = JSONObject("""{"artist":"Ed Sheeran","album":"- (Deluxe)","url":"https://x/y.m3u8"}""")
+        assertFalse(ArtworkM8tecApi.matchesSearchResponse(wrongSubtract, "Ed Sheeran", "÷ (Deluxe)"))
+        assertFalse(ArtworkM8tecApi.matchesSearchResponse(wrongSubtract, "Ed Sheeran", "÷"))
+
+        val rightDivide = JSONObject("""{"artist":"Ed Sheeran","album":"÷ (Deluxe)","url":"https://x/y.m3u8"}""")
+        assertTrue(ArtworkM8tecApi.matchesSearchResponse(rightDivide, "Ed Sheeran", "÷"))
+
+        val collab = JSONObject("""{"artist":"PARTYNEXTDOOR & Drake","album":"${'$'}ome ${'$'}exy ${'$'}ongs 4 U","url":"https://x/y.m3u8"}""")
+        assertTrue(ArtworkM8tecApi.matchesSearchResponse(collab, "PARTYNEXTDOOR", "\$ome \$exy \$ongs 4 U"))
+
+        val wrongArtist = JSONObject("""{"artist":"TobyMac","album":"Life After Death","url":"https://x/y.m3u8"}""")
+        assertFalse(ArtworkM8tecApi.matchesSearchResponse(wrongArtist, "The Notorious B.I.G.", "Life After Death"))
+
+        val sequelMismatch = JSONObject("""{"artist":"Eminem","album":"The Marshall Mathers LP2","url":"https://x/y.m3u8"}""")
+        assertFalse(ArtworkM8tecApi.matchesSearchResponse(sequelMismatch, "Eminem", "The Marshall Mathers LP"))
     }
 }
