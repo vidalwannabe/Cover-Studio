@@ -61,7 +61,7 @@ object AppPrefs {
         StaticQuality.of(prefs.getString(STATIC_QUALITY, StaticQuality.ORIGINAL.key))
     fun staticFormat(prefs: SharedPreferences): StaticFormat =
         StaticFormat.of(prefs.getString(STATIC_FORMAT, StaticFormat.PNG.key))
-    /** Cover Art Archive results in "Pick a cover" (card and batch); off by default because it loads slowly. */
+    /** Cover Art Archive in every static search (card and batch); off by default because it loads slowly. */
     fun staticCaaPick(prefs: SharedPreferences): Boolean = prefs.getBoolean(STATIC_CAA_PICK, false)
 
     fun autoUpdate(prefs: SharedPreferences): Boolean = prefs.getBoolean(AUTO_UPDATE, false)
