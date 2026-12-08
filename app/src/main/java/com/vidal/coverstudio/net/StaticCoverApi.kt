@@ -120,9 +120,13 @@ object StaticCoverApi {
         enabledSources: Set<StaticSource>,
         perSource: Int = 8,
         isCancelled: () -> Boolean = { false },
+        caaReleases: Boolean = false,
     ): StaticSearchResult {
-        // The pick grid also gets other editions and releases, which cost one more request per source
-        val (lists, hadError) = searchEverySource(artist, album, enabledSources, isCancelled, moreCovers = true)
+        // The pick grid also gets other iTunes editions (one more request) and, when [caaReleases]
+        // is on, the cover of each Cover Art Archive release (one more, slower MusicBrainz request)
+        val (lists, hadError) = searchEverySource(
+            artist, album, enabledSources, isCancelled, itunesEditions = true, caaReleases = caaReleases,
+        )
         val candidates = lists
             .flatMap { it.take(perSource) }
             .distinctBy { it.urlFor(StaticQuality.ORIGINAL) }
@@ -134,14 +138,15 @@ object StaticCoverApi {
         album: String,
         enabledSources: Set<StaticSource>,
         isCancelled: () -> Boolean,
-        moreCovers: Boolean = false,
+        itunesEditions: Boolean = false,
+        caaReleases: Boolean = false,
     ): Pair<List<List<StaticCoverCandidate>>, Boolean> {
         if (enabledSources.isEmpty()) return emptyList<List<StaticCoverCandidate>>() to false
         val hadError = AtomicBoolean(false)
         val tasks = mutableListOf<Callable<List<StaticCoverCandidate>>>()
         if (StaticSource.ITUNES in enabledSources) {
             tasks += Callable {
-                runCatching { searchItunesAll(artist, album, isCancelled, withEditions = moreCovers) }
+                runCatching { searchItunesAll(artist, album, isCancelled, withEditions = itunesEditions) }
                     .onFailure { hadError.set(true) }
                     .getOrDefault(emptyList())
             }
@@ -156,7 +161,7 @@ object StaticCoverApi {
         if (StaticSource.COVER_ART_ARCHIVE in enabledSources) {
             tasks += Callable {
                 runCatching {
-                    if (moreCovers) searchCoverArtArchiveAll(artist, album, isCancelled)
+                    if (caaReleases) searchCoverArtArchiveAll(artist, album, isCancelled)
                     else listOfNotNull(searchCoverArtArchive(artist, album, isCancelled))
                 }
                     .onFailure { hadError.set(true) }

@@ -67,7 +67,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -295,6 +297,8 @@ private fun CoverCardContent(
     val defaultStaticName = rememberPref(prefs) { AppPrefs.staticName(this) }
     val defaultStaticQual = rememberPref(prefs) { AppPrefs.staticQuality(this) }
     val defaultStaticFmt = rememberPref(prefs) { AppPrefs.staticFormat(this) }
+    // Settings > Static cover: Cover Art Archive in "Pick a cover" (more results, slower)
+    val caaOnPick = rememberPref(prefs) { AppPrefs.staticCaaPick(this) }
     var picking by remember(album.key) { mutableStateOf(false) }
     var prefsOpen by remember(album.key) { mutableStateOf(false) }
     DisposableEffect(album.key) { onDispose { StaticPrefetch.clear() } }
@@ -322,8 +326,8 @@ private fun CoverCardContent(
     }
     var selectedAnimFormat by remember(album.key, defaultAnimFmt) { mutableStateOf(defaultAnimFmt) }
 
-    val staticCacheKey = remember(album.key) {
-        "${album.artistName}|${album.albumName}|all"
+    val staticCacheKey = remember(album.key, caaOnPick) {
+        "${album.artistName}|${album.albumName}|all" + if (caaOnPick) "|caa" else ""
     }
     var staticLoading by remember(album.key, staticCacheKey) {
         mutableStateOf(staticCacheKey !in SessionCoverLookupCache.staticAttempted)
@@ -373,7 +377,7 @@ private fun CoverCardContent(
         if (lookupGen > 0 || staticCacheKey !in SessionCoverLookupCache.staticAttempted) {
             staticLoading = true
             val searchResult = withContext(Dispatchers.IO) {
-                StaticCoverApi.searchAllCandidatesWithStatus(album.artistName, album.albumName, enabledStaticSources)
+                StaticCoverApi.searchAllCandidatesWithStatus(album.artistName, album.albumName, enabledStaticSources, caaReleases = caaOnPick)
             }
             if (!searchResult.hadError) {
                 SessionCoverLookupCache.staticAttempted += staticCacheKey
@@ -434,7 +438,11 @@ private fun CoverCardContent(
     val shownReport = rememberLastWhile(reportHere != null, reportHere).orEmpty()
     val shownPrefsOpen = rememberLastWhile(phase == CardPhase.OPTIONS, prefsOpen)
     val shownDeleteFiles = rememberLastWhile(phase == CardPhase.DELETE, coverFiles.orEmpty())
-    val shownPickCandidates = rememberLastWhile(phase == CardPhase.PICK, staticCandidates)
+    // "Pick a cover" leaves Cover Art Archive out unless it's on in Settings; Download still uses it
+    val pickCandidates = remember(staticCandidates, caaOnPick) {
+        if (caaOnPick) staticCandidates else staticCandidates.filter { it.source != StaticSource.COVER_ART_ARCHIVE }
+    }
+    val shownPickCandidates = rememberLastWhile(phase == CardPhase.PICK, pickCandidates)
     // As in TTML Studio, the whole card turns into the progress view while a cover downloads
     val cardBg by animateColorAsState(
         if (phase == CardPhase.PROGRESS) colors.primaryContainer else surfaces.dock,
@@ -732,7 +740,7 @@ private fun CoverCardContent(
                                     if (mode == CoverMode.STATIC) {
                                         PickCoverButton(
                                             onClick = { picking = true },
-                                            enabled = !isDownloadingThis && uniqueStaticCandidates.isNotEmpty(),
+                                            enabled = !isDownloadingThis && pickCandidates.isNotEmpty(),
                                             height = 50.dp,
                                         )
                                     } else {
@@ -1287,8 +1295,10 @@ private fun StaticPickGrid(
 
 /**
  * Two-column, scrolling grid of static covers with their real size; shared with the batch dock.
- * Every file is fetched before the grid shows, so the covers are listed from the largest to the
- * smallest (3000×3000 before 1400×1400); the fetched bytes are reused on pick.
+ * Before the grid shows, only the first bytes of each file are read, enough for its width and
+ * height, so the covers are listed from the largest to the smallest (3000×3000 before
+ * 1400×1400). Thumbnails come from the small preview images; the full file is downloaded only
+ * for the cover that is picked.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -1300,20 +1310,22 @@ internal fun StaticPickGridBody(
     bottomPadding: Dp = 0.dp,
 ) {
     val maxH = LocalConfiguration.current.screenHeightDp.dp * maxHeightFraction
-    val infos by produceState<Map<String, PickInfo>?>(initialValue = null, candidates, quality) {
+    val sizes by produceState<Map<String, PickSize>?>(initialValue = null, candidates, quality) {
         value = null
         value = withContext(Dispatchers.IO) {
             coroutineScope {
                 candidates
                     .map { it.urlFor(quality) to it.source.label }
                     .distinctBy { it.first }
-                    .map { (url, label) -> async(pickFetchDispatcher) { url to loadPickInfo(url, label) } }
+                    .map { (url, label) -> async(pickFetchDispatcher) { url to probePickSize(url, label) } }
                     .awaitAll()
                     .toMap()
             }
         }
     }
-    val loaded = infos
+    // Kept for the grid's lifetime so thumbnails don't reload when cells scroll back into view
+    val thumbs = remember(candidates) { mutableStateMapOf<String, ImageBitmap?>() }
+    val loaded = sizes
     if (loaded == null) {
         Box(
             Modifier.fillMaxWidth().padding(bottom = bottomPadding).height(160.dp),
@@ -1323,11 +1335,15 @@ internal fun StaticPickGridBody(
         }
         return
     }
-    // Largest first; covers that failed to load go last. Ties keep the source order
+    // Largest first, then covers of unknown size, then those that failed. Ties keep the source order
     val ordered = remember(candidates, quality, loaded) {
         candidates.sortedByDescending { c ->
-            val info = loaded[c.urlFor(quality)]
-            if (info == null || info.width <= 0) -1L else info.width.toLong() * info.height
+            val size = loaded[c.urlFor(quality)]
+            when {
+                size == null || !size.reachable -> -1L
+                size.known -> size.width.toLong() * size.height
+                else -> 0L
+            }
         }
     }
     LazyVerticalGrid(
@@ -1338,45 +1354,87 @@ internal fun StaticPickGridBody(
         modifier = Modifier.fillMaxWidth().heightIn(max = maxH),
     ) {
         items(ordered, key = { it.urlFor(StaticQuality.ORIGINAL) }) { cand ->
-            PickCell(cand, quality, loaded[cand.urlFor(quality)] ?: PickInfo(null, 0, 0), onPick)
+            PickCell(cand, quality, loaded[cand.urlFor(quality)] ?: PickSize.UNREACHABLE, thumbs, onPick)
         }
     }
 }
 
-private class PickInfo(val thumb: ImageBitmap?, val width: Int, val height: Int)
+/** Real size of a cover file, read from its first bytes; [reachable] is false when it couldn't be read. */
+private class PickSize(val width: Int, val height: Int, val reachable: Boolean) {
+    val known: Boolean get() = width > 0 && height > 0
 
-/** Four files at a time, so a long list doesn't open a connection per cover at once. */
-private val pickFetchDispatcher = Dispatchers.IO.limitedParallelism(4)
+    companion object {
+        val UNREACHABLE = PickSize(0, 0, reachable = false)
+    }
+}
 
-/** Fetches the file that would be saved, to read its real size and make a small thumbnail. */
-private fun loadPickInfo(url: String, label: String): PickInfo {
-    val bytes = runCatching { StaticPrefetch.fetch(url, label) }.getOrNull() ?: return PickInfo(null, 0, 0)
+/** A few requests at a time, so a long list doesn't open a connection per cover at once. */
+private val pickFetchDispatcher = Dispatchers.IO.limitedParallelism(6)
+
+/**
+ * Reads the start of the file to learn its width and height. 64 KB is enough for PNG and for
+ * most JPEGs; a JPEG with large metadata before its size gets a second, longer read, and as a
+ * last resort the whole file is downloaded (kept for the pick, so it isn't fetched twice).
+ */
+private fun probePickSize(url: String, label: String): PickSize {
+    for (limit in intArrayOf(64 * 1024, 512 * 1024)) {
+        val head = runCatching { Net.getHead(url, limit, label) }.getOrNull() ?: return PickSize.UNREACHABLE
+        boundsOf(head)?.let { (w, h) -> return PickSize(w, h, reachable = true) }
+        // The whole file fit and still has no readable size: a longer read won't help
+        if (head.size < limit) return PickSize(0, 0, reachable = true)
+    }
+    val full = runCatching { StaticPrefetch.fetch(url, label) }.getOrNull() ?: return PickSize(0, 0, reachable = true)
+    return boundsOf(full)?.let { (w, h) -> PickSize(w, h, reachable = true) } ?: PickSize(0, 0, reachable = true)
+}
+
+private fun boundsOf(bytes: ByteArray): Pair<Int, Int>? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    return if (bounds.outWidth > 0 && bounds.outHeight > 0) bounds.outWidth to bounds.outHeight else null
+}
+
+/** Downloads the small preview image (500–600 px) and decodes it at about 360 px or more. */
+private fun loadPickThumb(url: String, label: String): ImageBitmap? {
+    val bytes = runCatching { Net.getBytes(url, label = label) }.getOrNull() ?: return null
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
     var sample = 1
     while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 360) sample *= 2
-    val thumb = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
-    return PickInfo(thumb?.asImageBitmap(), bounds.outWidth, bounds.outHeight)
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+        ?.asImageBitmap()
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun PickCell(cand: StaticCoverCandidate, quality: StaticQuality, info: PickInfo, onPick: (StaticCoverCandidate) -> Unit) {
+private fun PickCell(
+    cand: StaticCoverCandidate,
+    quality: StaticQuality,
+    size: PickSize,
+    thumbs: SnapshotStateMap<String, ImageBitmap?>,
+    onPick: (StaticCoverCandidate) -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
     val surfaces = LocalAppSurfaces.current
     val view = LocalView.current
-    val loaded = info
-    val failed = loaded.width <= 0
+    val previewKey = cand.previewUrl
+    LaunchedEffect(previewKey) {
+        if (previewKey !in thumbs) {
+            thumbs[previewKey] = withContext(pickFetchDispatcher) { loadPickThumb(previewKey, cand.source.label) }
+        }
+    }
+    val thumbLoaded = previewKey in thumbs
+    val failed = !size.reachable
     val sizeLabel = when {
         failed -> "Not available"
+        !size.known -> "Size unknown"
         else -> {
             val max = quality.maxPx
-            val big = maxOf(loaded.width, loaded.height)
+            val big = maxOf(size.width, size.height)
             if (max != null && big > max) {
                 val k = max.toFloat() / big
-                "${(loaded.width * k).toInt()}×${(loaded.height * k).toInt()}"
+                "${(size.width * k).toInt()}×${(size.height * k).toInt()}"
             } else {
-                "${loaded.width}×${loaded.height}"
+                "${size.width}×${size.height}"
             }
         }
     }
@@ -1391,13 +1449,15 @@ private fun PickCell(cand: StaticCoverCandidate, quality: StaticQuality, info: P
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(Modifier.padding(6.dp)) {
-            val thumb = loaded.thumb
+            val thumb = thumbs[previewKey]
             val thumbAlphaState = animateFloatAsState(if (thumb != null) 1f else 0f, tween(180), label = "pick thumb fade")
             Box(
                 Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(13.dp)).background(surfaces.card),
                 contentAlignment = Alignment.Center,
             ) {
-                if (thumb == null) {
+                if (!thumbLoaded) {
+                    LoadingIndicator(modifier = Modifier.size(36.dp))
+                } else if (thumb == null) {
                     Icon(painterResource(R.drawable.ic_image), contentDescription = null, tint = colors.onSurfaceVariant)
                 }
                 if (thumb != null) {

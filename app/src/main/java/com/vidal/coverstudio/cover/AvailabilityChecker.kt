@@ -34,8 +34,6 @@ data class CheckState(
  * failures slow it down. After [MAX_FAILS_IN_A_ROW] failures in a row it stops and says why.
  */
 object AvailabilityChecker {
-    /** Settings switch: check unchecked albums after each scan. */
-    const val PREF_CHECK_AFTER_SCAN = AppPrefs.ANIM_CHECK_AFTER_SCAN
     /** Shown before any album has been checked: in Settings and on the first-run home screen. */
     const val INTRO = "Checks which of your albums has animated artwork available for download and marks them with 'Animated available' for easy batch download."
     /** Set once the user starts or dismisses the check card from the home screen or runs a check. */

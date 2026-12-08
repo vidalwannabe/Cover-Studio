@@ -576,6 +576,7 @@ object CoverDownloadManager {
         covers: CoverLoader,
         onAlbumUpdated: () -> Unit,
         pickOnGo: Boolean = true,
+        caaReleases: Boolean = false,
     ) {
         if (albums.isEmpty()) return
         val flag = AtomicBoolean(false)
@@ -618,7 +619,10 @@ object CoverDownloadManager {
                     CoverDownloadService.update(app, force = true)
                     try {
                         val (candidates, hadError) = if (pickOnGo) {
-                            StaticCoverApi.searchAllCandidatesWithStatus(album.artistName, album.albumName, enabledSources, isCancelled = { flag.get() })
+                            StaticCoverApi.searchAllCandidatesWithStatus(
+                                album.artistName, album.albumName, enabledSources,
+                                isCancelled = { flag.get() }, caaReleases = caaReleases,
+                            )
                         } else {
                             val list = StaticCoverApi.searchAll(album.artistName, album.albumName, enabledSources) { flag.get() }
                             StaticCoverApi.StaticSearchResult(list, false)
