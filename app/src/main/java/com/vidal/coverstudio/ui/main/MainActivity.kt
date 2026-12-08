@@ -100,6 +100,8 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.withContext
+import com.vidal.coverstudio.ui.UpdateDialog
+import com.vidal.coverstudio.update.Updater
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 class MainActivity : ComponentActivity() {
@@ -225,12 +227,13 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            AppTheme(appearance) { Screen() }
+            AppTheme(appearance) { Screen(); UpdateDialog() }
         }
     }
 
     override fun onStart() {
         super.onStart()
+        Updater.onScreenStart(this)
         appearance = Appearance.load(this)
         reloadFolders()
         missingPermission = folders.isNotEmpty() && !MediaPermissions.hasAudio(this)
@@ -257,11 +260,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         leftAtTop = listStateRef?.let { it.firstVisibleItemIndex == 0 && it.firstVisibleItemScrollOffset == 0 } == true
+        Updater.onScreenStop(this)
         super.onStop()
     }
 
     override fun onResume() {
         super.onResume()
+        // Back from the "install unknown apps" screen with the permission granted: install the update
+        Updater.pending?.let { f -> if (packageManager.canRequestPackageInstalls()) Updater.install(this, f) }
         if (MusicHoardersPicker.isWaiting()) {
             window.decorView.postDelayed(
                 {
@@ -413,7 +419,6 @@ class MainActivity : ComponentActivity() {
             library.invalidate()
             val lead = library.leadTracks(snapshot, LEAD_ROWS)
             val (builtTree, builtCounts) = library.buildTreeAndCounts(sourceTracks, Filter.PARENTS)
-            val sortedForCheck = library.sortedAlbums(snapshot)
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
                 if (expectedGen == listStateGen) {
@@ -430,10 +435,6 @@ class MainActivity : ComponentActivity() {
                 }
                 appliedScanDoneId = done.id
                 fadeCountsTrigger++
-                // Settings > Animated artwork > "Check new albums after scan"
-                if (availabilityIntroDone && AppPrefs.animCheckAfterScan(prefs)) {
-                    AvailabilityChecker.start(this@MainActivity, sortedForCheck)
-                }
             }
             covers.preload(lead) {}
         }.start()

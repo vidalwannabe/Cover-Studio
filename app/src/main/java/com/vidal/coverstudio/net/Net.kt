@@ -42,6 +42,7 @@ object Net {
         connectTimeoutMs: Int,
         readTimeoutMs: Int,
         isCancelled: () -> Boolean,
+        headers: Map<String, String> = emptyMap(),
     ): HttpURLConnection {
         var current = startUrl
         for (hop in 0 until 6) {
@@ -52,6 +53,7 @@ object Net {
                 con.setRequestProperty("User-Agent", userAgent)
                 con.connectTimeout = connectTimeoutMs
                 con.readTimeout = readTimeoutMs
+                for ((k, v) in headers) con.setRequestProperty(k, v)
                 val code = con.responseCode
                 if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
                     val loc = con.getHeaderField("Location")
@@ -83,6 +85,45 @@ object Net {
         try {
             return when (val code = con.responseCode) {
                 200 -> con.inputStream.use { it.readBytes() }
+                404 -> null
+                else -> throw HttpStatusException(code, "$label returned HTTP $code")
+            }
+        } finally {
+            runCatching { con.disconnect() }
+        }
+    }
+
+    /**
+     * Reads at most [maxBytes] from the start of [url], enough for an image's width and height.
+     * Asks for a byte range; a server that ignores it sends the whole file and gets cut off.
+     * Returns null on 404.
+     */
+    fun getHead(
+        url: String,
+        maxBytes: Int,
+        label: String = "HTTP",
+        userAgent: String = USER_AGENT,
+        connectTimeoutMs: Int = 15_000,
+        readTimeoutMs: Int = 20_000,
+        isCancelled: () -> Boolean = { false },
+    ): ByteArray? {
+        val con = openFollowingRedirects(
+            url, userAgent, connectTimeoutMs, readTimeoutMs, isCancelled,
+            headers = mapOf("Range" to "bytes=0-${maxBytes - 1}"),
+        )
+        try {
+            return when (val code = con.responseCode) {
+                200, 206 -> con.inputStream.use { input ->
+                    val buf = ByteArray(maxBytes)
+                    var n = 0
+                    while (n < maxBytes) {
+                        if (isCancelled()) throw IOException("Cancelled")
+                        val r = input.read(buf, n, maxBytes - n)
+                        if (r <= 0) break
+                        n += r
+                    }
+                    buf.copyOf(n)
+                }
                 404 -> null
                 else -> throw HttpStatusException(code, "$label returned HTTP $code")
             }

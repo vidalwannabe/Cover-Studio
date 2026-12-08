@@ -122,6 +122,8 @@ import com.vidal.coverstudio.ui.theme.groupItemColors
 import com.vidal.coverstudio.ui.theme.groupItemShapes
 import com.vidal.coverstudio.ui.theme.plural
 import com.vidal.coverstudio.ui.theme.prepareWindow
+import com.vidal.coverstudio.ui.UpdateDialog
+import com.vidal.coverstudio.update.Updater
 import com.vidal.coverstudio.util.AppPrefs
 import java.text.NumberFormat
 import java.util.Locale
@@ -149,12 +151,15 @@ class SettingsActivity : ComponentActivity() {
     private var animTall by mutableStateOf(true)
     private var animQuality by mutableStateOf(AnimatedQualityPref.Q2160_HEVC.key)
     private var animFormat by mutableStateOf("mp4")
-    private var animCheckAfterScan by mutableStateOf(false)
 
     // Downloads — Static
     private var staticName by mutableStateOf(AppPrefs.DEFAULT_COVER_NAME)
     private var staticQuality by mutableStateOf("original")
     private var staticFormat by mutableStateOf("png")
+    private var staticCaaPick by mutableStateOf(false)
+
+    // About
+    private var autoUpdate by mutableStateOf(false)
 
     private enum class SettingsPage { ROOT, APPEARANCE, LIBRARY, DOWNLOADS, ABOUT }
     private var page by mutableStateOf(SettingsPage.ROOT)
@@ -219,15 +224,32 @@ class SettingsActivity : ComponentActivity() {
         animTall = AppPrefs.animTall(prefs)
         animQuality = AppPrefs.animQuality(prefs).key
         animFormat = AppPrefs.animFormat(prefs).key
-        animCheckAfterScan = AppPrefs.animCheckAfterScan(prefs)
 
         staticName = AppPrefs.staticName(prefs)
         staticQuality = AppPrefs.staticQuality(prefs).key
         staticFormat = AppPrefs.staticFormat(prefs).key
+        staticCaaPick = AppPrefs.staticCaaPick(prefs)
+        autoUpdate = AppPrefs.autoUpdate(prefs)
 
         setContent {
-            AppTheme(Appearance(theme, dynamic, black)) { Screen() }
+            AppTheme(Appearance(theme, dynamic, black)) { Screen(); UpdateDialog() }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        Updater.onScreenStart(this)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Back from the "install unknown apps" screen with the permission granted: install the update
+        Updater.pending?.let { f -> if (packageManager.canRequestPackageInstalls()) Updater.install(this, f) }
+    }
+
+    override fun onStop() {
+        Updater.onScreenStop(this)
+        super.onStop()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -238,6 +260,8 @@ class SettingsActivity : ComponentActivity() {
     private fun foldersChanged() = folders.map { it.encode() }.toSet() != MusicFolder.load(prefs).map { it.encode() }.toSet()
 
     private fun commit() {
+        // Auto update was just turned on: look for a newer version now and report the result
+        val updateTurnedOn = autoUpdate && !AppPrefs.autoUpdate(prefs)
         val cleanAnimName = AppPrefs.sanitizeCoverName(animName)
         val cleanStaticName = AppPrefs.sanitizeCoverName(staticName)
         if (cleanAnimName != AppPrefs.animName(prefs) || cleanStaticName != AppPrefs.staticName(prefs)) {
@@ -259,11 +283,13 @@ class SettingsActivity : ComponentActivity() {
             .putBoolean(AppPrefs.ANIM_TALL, animTall)
             .putString(AppPrefs.ANIM_QUALITY, animQuality)
             .putString(AppPrefs.ANIM_FORMAT, animFormat)
-            .putBoolean(AppPrefs.ANIM_CHECK_AFTER_SCAN, animCheckAfterScan)
             .putString(AppPrefs.STATIC_NAME, cleanStaticName)
             .putString(AppPrefs.STATIC_QUALITY, staticQuality)
             .putString(AppPrefs.STATIC_FORMAT, staticFormat)
+            .putBoolean(AppPrefs.STATIC_CAA_PICK, staticCaaPick)
+            .putBoolean(AppPrefs.AUTO_UPDATE, autoUpdate)
             .apply()
+        if (updateTurnedOn) Updater.checkAndOffer(this, quiet = false)
     }
 
     private fun removeFolder(f: MusicFolder) {
@@ -378,7 +404,7 @@ class SettingsActivity : ComponentActivity() {
             item { CategoryRow("Appearance and behavior", "Theme, colors", R.drawable.ic_palette, it) { page = SettingsPage.APPEARANCE } }
             item { CategoryRow("Library", librarySummary, R.drawable.ic_folder, it) { page = SettingsPage.LIBRARY } }
             item { CategoryRow("Downloads", "Animated & static name, quality, format", R.drawable.ic_download, it) { page = SettingsPage.DOWNLOADS } }
-            item { CategoryRow("About", "Version $version", R.drawable.ic_info, it) { page = SettingsPage.ABOUT } }
+            item { CategoryRow("About", "Version $version  \u00B7  Updates", R.drawable.ic_info, it) { page = SettingsPage.ABOUT } }
         }
     }
 
@@ -513,13 +539,6 @@ class SettingsActivity : ComponentActivity() {
                 }
             }
             item {
-                SwitchRow(
-                    "Check new albums after scan",
-                    animCheckAfterScan,
-                    it,
-                ) { v -> animCheckAfterScan = v; commit() }
-            }
-            item {
                 // Albums from the last scan; the check runs in the background and shows its
                 // progress in the floating card on the main screen
                 val unchecked = remember(availVersion, check.running) {
@@ -528,7 +547,7 @@ class SettingsActivity : ComponentActivity() {
                 val neverChecked = remember(availVersion) { AnimatedAvailability.checkedCount == 0 }
                 val canStop = check.running
                 ActionRow(
-                    if (check.running) "Stop checking" else "Check availability for every album",
+                    if (check.running) "Stop checking" else "Check animated artwork availability",
                     when {
                         check.running -> "Checked ${check.done} of ${check.total}. Progress also shows on the main screen."
                         unchecked == 0 -> "Every album has been checked."
@@ -580,6 +599,14 @@ class SettingsActivity : ComponentActivity() {
         Header("Static cover")
         Group {
             item {
+                SwitchRow(
+                    "Enable Cover Art Archive on \u201CPick a cover\u201D",
+                    staticCaaPick,
+                    it,
+                    AnnotatedString("More results but slower loading"),
+                ) { v -> staticCaaPick = v; commit() }
+            }
+            item {
                 NameRow("Default name", staticName, it) { v ->
                     staticName = v; commit()
                 }
@@ -601,7 +628,23 @@ class SettingsActivity : ComponentActivity() {
 
     @Composable
     private fun AboutPage() {
-        Spacer(Modifier.height(8.dp))
+        // Same layout as TTML Studio: an Updates group above the About card
+        val linkColor = MaterialTheme.colorScheme.primary
+        val releasesLink = remember(linkColor) {
+            buildAnnotatedString {
+                withLink(
+                    LinkAnnotation.Url(
+                        "https://github.com/vidalwannabe/Artwork-Fetcher/releases",
+                        TextLinkStyles(SpanStyle(color = linkColor, fontWeight = FontWeight.Bold)),
+                    ),
+                ) { append("GitHub release page") }
+            }
+        }
+        Header("Updates")
+        Group {
+            item { SwitchRow("Auto update", autoUpdate, it, releasesLink) { v -> autoUpdate = v; commit() } }
+        }
+        Header("About")
         AboutCard()
     }
 
@@ -936,8 +979,9 @@ class SettingsActivity : ComponentActivity() {
             colors = CardDefaults.cardColors(containerColor = LocalAppSurfaces.current.card),
             modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
         ) {
-            Row(Modifier.padding(start = 20.dp, top = 18.dp, end = 20.dp, bottom = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-                Image(painterResource(R.drawable.ic_logo), contentDescription = null, modifier = Modifier.size(40.dp))
+            Row(Modifier.padding(start = 20.dp, top = 18.dp, end = 20.dp, bottom = 18.dp), verticalAlignment = Alignment.Top) {
+                // Top-aligned: the 4 dp drop puts the icon's top on the name's capital letters, below the line's leading
+                Image(painterResource(R.drawable.ic_logo), contentDescription = null, modifier = Modifier.padding(top = 4.dp).size(40.dp))
                 Spacer(Modifier.width(14.dp))
                 Column {
                     Text("${getString(R.string.app_name)} $version", style = titleStyle, color = MaterialTheme.colorScheme.onSurface)
