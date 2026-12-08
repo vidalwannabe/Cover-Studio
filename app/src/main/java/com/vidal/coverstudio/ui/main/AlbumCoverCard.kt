@@ -743,7 +743,7 @@ private fun CoverCardContent(
                                     if (mode == CoverMode.STATIC) {
                                         PickCoverButton(
                                             onClick = { picking = true },
-                                            enabled = !isDownloadingThis && pickCandidates.isNotEmpty(),
+                                            enabled = !isDownloadingThis && staticCandidates.isNotEmpty(),
                                             height = 50.dp,
                                         )
                                     } else {
