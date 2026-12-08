@@ -5,7 +5,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
@@ -16,12 +15,10 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -31,7 +28,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -65,6 +61,12 @@ import com.vidal.coverstudio.ui.theme.LocalAppSurfaces
 import com.vidal.coverstudio.ui.theme.rememberLastWhile
 import java.text.NumberFormat
 
+/**
+ * Home page filter chips. Parent chips (All, Available) apply one at a time. Format chips sit
+ * beside them and, when tapped, move down to the row below, where they narrow together: the
+ * list shows albums with every chosen format. Same motion as TTML Studio: the chip shrinks out of the
+ * top row while the bottom row expands, and tapping it again sends it back up.
+ */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun FilterChipRows(
@@ -72,14 +74,12 @@ internal fun FilterChipRows(
     parentCounts: IntArray,
     selectedParent: Filter?,
     formatChips: List<FormatChip>,
-    selectedFormat: String?,
-    inverted: Boolean,
+    selectedFormats: List<String>,
     searching: Boolean,
     fadeCountsTrigger: Int,
     nf: NumberFormat,
     onToggleParent: (Filter) -> Unit,
     onToggleFormat: (String) -> Unit,
-    onToggleInvert: () -> Unit,
 ) {
     val countFade = remember { Animatable(1f) }
     val effects = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
@@ -93,17 +93,18 @@ internal fun FilterChipRows(
     SideEffect { prevSearching = searching }
     val instantHideShow = searching || prevSearching
 
-    val hasAnyVisibleParent = parents.indices.any { i ->
-        parentCounts.getOrElse(i) { 0 } > 0 || selectedParent?.key == parents[i].key
-    }
-    val showBottom = selectedParent != null
-    val shownFormats = rememberLastWhile(showBottom, formatChips)
+    val chosen = remember(selectedFormats) { selectedFormats.toSet() }
+    val showBottom = chosen.isNotEmpty()
+    // Keeps the last pill in the bottom row while the row itself shrinks away
+    val shownChosen = rememberLastWhile(showBottom, chosen)
+
+    fun parentVisible(i: Int, f: Filter) =
+        parentCounts.getOrElse(i) { 0 } > 0 || selectedParent?.key == f.key
+    fun formatInTop(fmt: FormatChip) = fmt.key !in chosen && fmt.count > 0
+    val hasAnyTopChip = parents.withIndex().any { (i, f) -> parentVisible(i, f) } || formatChips.any(::formatInTop)
 
     val topScroll = rememberScrollState()
     val bottomScroll = rememberScrollState()
-    LaunchedEffect(selectedParent?.key) {
-        bottomScroll.scrollTo(0)
-    }
 
     val topBottomPad by animateDpAsState(
         if (showBottom) 8.dp else 11.dp,
@@ -111,10 +112,13 @@ internal fun FilterChipRows(
         label = "chip top bottom pad",
     )
 
+    val chipEnter = expandHorizontally(AppMotion.ChipRowSpec, expandFrom = Alignment.Start) + fadeIn(tween(120))
+    val chipExit = shrinkHorizontally(AppMotion.ChipRowSpec, shrinkTowards = Alignment.Start) + fadeOut(tween(90))
+
     CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
         Column(Modifier.fillMaxWidth()) {
             AnimatedVisibility(
-                visible = hasAnyVisibleParent,
+                visible = hasAnyTopChip,
                 enter = expandVertically(AppMotion.ChipRowSpec, expandFrom = Alignment.Top) + fadeIn(tween(120)),
                 exit = shrinkVertically(AppMotion.ChipRowSpec, shrinkTowards = Alignment.Top) + fadeOut(tween(90)),
             ) {
@@ -127,21 +131,38 @@ internal fun FilterChipRows(
                 ) {
                     for ((i, f) in parents.withIndex()) {
                         key(f.key) {
-                            val count = parentCounts.getOrElse(i) { 0 }
-                            val selected = selectedParent?.key == f.key
-                            val visible = count > 0 || selected
                             AnimatedVisibility(
-                                visible = visible,
-                                enter = if (instantHideShow) EnterTransition.None else expandHorizontally(AppMotion.ChipRowSpec, expandFrom = Alignment.Start) + fadeIn(tween(120)),
-                                exit = if (instantHideShow) ExitTransition.None else shrinkHorizontally(AppMotion.ChipRowSpec, shrinkTowards = Alignment.Start) + fadeOut(tween(90)),
+                                visible = parentVisible(i, f),
+                                enter = if (instantHideShow) EnterTransition.None else chipEnter,
+                                exit = if (instantHideShow) ExitTransition.None else chipExit,
                             ) {
                                 ChipItem(
                                     label = f.label,
-                                    count = count,
-                                    selected = selected,
+                                    count = parentCounts.getOrElse(i) { 0 },
+                                    // With format chips in use, no parent chip shows as picked
+                                    selected = !showBottom && selectedParent?.key == f.key,
                                     countAlpha = { countFade.value },
                                     nf = nf,
                                     onClick = { onToggleParent(f) },
+                                    modifier = Modifier.padding(end = 8.dp),
+                                )
+                            }
+                        }
+                    }
+                    for (fmt in formatChips) {
+                        key("top:${fmt.key}") {
+                            AnimatedVisibility(
+                                visible = formatInTop(fmt),
+                                enter = if (instantHideShow) EnterTransition.None else chipEnter,
+                                exit = if (instantHideShow) ExitTransition.None else chipExit,
+                            ) {
+                                ChipItem(
+                                    label = fmt.label,
+                                    count = fmt.count,
+                                    selected = false,
+                                    countAlpha = { countFade.value },
+                                    nf = nf,
+                                    onClick = { onToggleFormat(fmt.key) },
                                     modifier = Modifier.padding(end = 8.dp),
                                 )
                             }
@@ -154,67 +175,36 @@ internal fun FilterChipRows(
                 enter = expandVertically(AppMotion.ChipRowSpec, expandFrom = Alignment.Top) + fadeIn(tween(120)),
                 exit = shrinkVertically(AppMotion.ChipRowSpec, shrinkTowards = Alignment.Top) + fadeOut(tween(90)),
             ) {
-                // Invert stays pinned on the left; only the format chips beside it scroll
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(start = 16.dp, bottom = 11.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .fadeStartEdge { bottomScroll.value }
+                        .horizontalScroll(bottomScroll)
+                        .padding(start = 16.dp, end = 8.dp, bottom = 11.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    InvertFilterButton(inverted = inverted, onClick = onToggleInvert)
-                    if (shownFormats.isNotEmpty()) {
-                        Spacer(Modifier.width(8.dp))
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fadeStartEdge { bottomScroll.value }
-                                .horizontalScroll(bottomScroll)
-                                .animateContentSize(AppMotion.ChipRowSpec)
-                                .padding(end = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            for (fmt in shownFormats) {
-                                key("fmt:${fmt.key}") {
-                                    ChipItem(
-                                        label = fmt.label,
-                                        count = fmt.count,
-                                        selected = selectedFormat == fmt.key,
-                                        countAlpha = { countFade.value },
-                                        nf = nf,
-                                        onClick = { onToggleFormat(fmt.key) },
-                                        modifier = Modifier.padding(end = 8.dp),
-                                    )
-                                }
+                    // Same order as the top row, so a chip lands where the eye expects it
+                    for (fmt in formatChips) {
+                        key("bottom:${fmt.key}") {
+                            AnimatedVisibility(
+                                visible = fmt.key in shownChosen,
+                                enter = chipEnter,
+                                exit = chipExit,
+                            ) {
+                                ChipItem(
+                                    label = fmt.label,
+                                    count = fmt.count,
+                                    selected = true,
+                                    countAlpha = { countFade.value },
+                                    nf = nf,
+                                    onClick = { onToggleFormat(fmt.key) },
+                                    modifier = Modifier.padding(end = 8.dp),
+                                )
                             }
                         }
                     }
                 }
             }
-        }
-    }
-}
-
-/** Toggles whether the active chip filter keeps matching albums or excludes them. */
-@Composable
-private fun InvertFilterButton(inverted: Boolean, onClick: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    val view = LocalView.current
-    val bg by animateColorAsState(if (inverted) colors.errorContainer else colors.secondaryContainer, tween(140), label = "invert bg")
-    val fg by animateColorAsState(if (inverted) colors.onErrorContainer else colors.onSecondaryContainer, tween(140), label = "invert fg")
-    Surface(
-        onClick = {
-            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-            onClick()
-        },
-        shape = RoundedCornerShape(12.dp),
-        color = bg,
-        contentColor = fg,
-        modifier = Modifier
-            .height(32.dp)
-            .semantics {
-                contentDescription = if (inverted) "Inverted filter active, tap to disable" else "Invert filter, tap to invert"
-            },
-    ) {
-        Box(Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
-            Text("Invert", style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold))
         }
     }
 }

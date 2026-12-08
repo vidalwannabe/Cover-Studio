@@ -46,18 +46,17 @@ class AlbumLibrary {
         val children: List<GroupNode>,
     )
 
-    @Volatile var parentFilter: Filter? = null
+    @Volatile var parentFilter: Filter? = Filter.ALL
         private set
-    @Volatile var formatFilter: String? = null
-        private set
-    @Volatile var inverted: Boolean = false
+    /** Format chips moved to the bottom row. They add up: an album matches if it has any of them. */
+    @Volatile var formatFilters: List<String> = emptyList()
         private set
     @Volatile var query: String = ""
         private set
     @Volatile private var normQuery: String = ""
-    @Volatile var sort: Sort = Sort.ALBUM
+    @Volatile var sort: Sort = Sort.MODIFIED
         private set
-    @Volatile var ascending: Boolean = true
+    @Volatile var ascending: Boolean = false
         private set
     @Volatile var groupByArtist: Boolean = false
         private set
@@ -69,11 +68,11 @@ class AlbumLibrary {
         val narrowed: Boolean,
     )
 
-    @Volatile private var viewSnap = ViewSnap(Sort.ALBUM, false)
+    @Volatile private var viewSnap = ViewSnap(Sort.MODIFIED, false)
 
     private fun refreshSnapLocked() {
         val effSort = if (groupByArtist && sort == Sort.ARTIST) Sort.ALBUM else sort
-        val isNarrowed = parentFilter != null || formatFilter != null || normQuery.isNotEmpty()
+        val isNarrowed = (parentFilter != null && parentFilter != Filter.ALL) || formatFilters.isNotEmpty() || normQuery.isNotEmpty()
         viewSnap = ViewSnap(effSort, isNarrowed)
     }
 
@@ -127,26 +126,19 @@ class AlbumLibrary {
         true
     }
 
+    /** Parent chips apply one at a time and clear the format chips. */
     fun setParentFilter(f: Filter?): Boolean = synchronized(lock) {
-        if (f?.key == parentFilter?.key && formatFilter == null && !inverted) return@synchronized false
+        if (f?.key == parentFilter?.key && formatFilters.isEmpty()) return@synchronized false
         parentFilter = f
-        formatFilter = null
-        inverted = false
+        formatFilters = emptyList()
         refreshSnapLocked()
         true
     }
 
-    fun setFormatFilter(fmt: String?): Boolean = synchronized(lock) {
-        if (fmt != null && parentFilter == null) return@synchronized false
-        if (fmt == formatFilter) return@synchronized false
-        formatFilter = fmt
-        refreshSnapLocked()
-        true
-    }
-
-    fun setInverted(v: Boolean): Boolean = synchronized(lock) {
-        if (v == inverted || (v && parentFilter == null)) return@synchronized false
-        inverted = v
+    /** Adds or removes a format chip. Format chips filter the whole library, so the parent goes back to All. */
+    fun toggleFormatFilter(fmt: String): Boolean = synchronized(lock) {
+        formatFilters = if (fmt in formatFilters) formatFilters - fmt else formatFilters + fmt
+        parentFilter = Filter.ALL
         refreshSnapLocked()
         true
     }
@@ -178,9 +170,8 @@ class AlbumLibrary {
 
     private fun matchesFilterAlbumLocked(tracks: List<Track>): Boolean {
         val p = parentFilter ?: return true
-        val fmt = formatFilter
-        val baseMatch = p.testAlbum(tracks) && (fmt == null || p.matchesFormat(tracks, fmt))
-        return if (inverted) !baseMatch else baseMatch
+        val fmts = formatFilters
+        return p.testAlbum(tracks) && fmts.all { Filter.hasFormat(tracks, it) }
     }
 
     private fun matchesAlbumLocked(tracks: List<Track>): Boolean =
@@ -191,39 +182,33 @@ class AlbumLibrary {
     }
 
     /**
-     * Computes album counts for the 5 parent chips (against the query-filtered library) and the
-     * format sub-chips for the currently selected [parentFilter], if any.
+     * Computes album counts for the parent chips and the format chips, both against the
+     * query-filtered library. Chosen format chips narrow together (AND), so each format chip
+     * counts the albums that have that format and every chosen one; a chip that would leave the
+     * list empty gets 0 and drops out of the top row.
      */
     private fun countsLocked(all: List<Track>, parents: List<Filter>): FilterCounts {
         val parentCounts = IntArray(parents.size)
         val byAlbum = all.groupBy { it.albumKey }
         val hasQuery = normQuery.isNotEmpty()
-        val selectedParent = parentFilter
-        val isInverted = inverted
-        var queryTotal = 0
         val formatMap = LinkedHashMap<String, Int>()
+        val chosen = formatFilters
         for (tracks in byAlbum.values) {
             if (hasQuery && !matchesQueryAlbumLocked(tracks)) continue
-            queryTotal++
             for (i in parents.indices) {
                 if (parents[i].testAlbum(tracks)) parentCounts[i]++
             }
-            if (selectedParent != null && selectedParent.testAlbum(tracks)) {
-                for (fmt in selectedParent.formatsOf(tracks)) {
-                    formatMap[fmt] = (formatMap[fmt] ?: 0) + 1
-                }
+            val fmts = Filter.formatsOf(tracks)
+            val hasChosen = chosen.all { it in fmts }
+            for (fmt in fmts) {
+                formatMap[fmt] = (formatMap[fmt] ?: 0) + if (hasChosen) 1 else 0
             }
         }
-        val activeFmt = formatFilter
-        if (selectedParent != null && activeFmt != null && activeFmt !in formatMap) {
-            formatMap[activeFmt] = 0
-        }
+        // Chips in the bottom row stay even when the search leaves them without albums
+        for (fmt in formatFilters) if (fmt !in formatMap) formatMap[fmt] = 0
         val formatChips = formatMap.entries
             .sortedWith(compareBy<Map.Entry<String, Int>> { Filter.formatSortKey(it.key) }.thenBy { it.key })
-            .map { (fmt, count) ->
-                val shownCount = if (isInverted) queryTotal - count else count
-                FormatChip(key = fmt, label = Track.formatLabel(fmt), count = shownCount)
-            }
+            .map { (fmt, count) -> FormatChip(key = fmt, label = Track.formatLabel(fmt), count = count) }
         return FilterCounts(parentCounts = parentCounts, formatChips = formatChips)
     }
 
@@ -421,63 +406,44 @@ class AlbumLibrary {
     }
 }
 
-enum class FormatScope { NONE, ANIMATED, STATIC, BOTH }
-
 data class FormatChip(val key: String, val label: String, val count: Int)
 
 class FilterCounts(val parentCounts: IntArray, val formatChips: List<FormatChip>)
 
 /**
- * A top-level chip of the library list. Clicking a parent chip filters the list to that category
- * and reveals the cover file format chips available in that category on the row below.
+ * A parent chip of the library list. Parent chips apply one at a time; the format chips beside
+ * them narrow the list together, AND ([AlbumLibrary.formatFilters]).
  */
 class Filter(
     val key: String,
     val label: String,
-    val formatScope: FormatScope = FormatScope.NONE,
     val testAlbum: (List<Track>) -> Boolean,
 ) {
-    fun formatsOf(tracks: List<Track>): Set<String> = when (formatScope) {
-        FormatScope.NONE -> emptySet()
-        FormatScope.ANIMATED -> tracks.mapNotNullTo(LinkedHashSet()) { it.animatedCoverFormat }
-        FormatScope.STATIC -> tracks.mapNotNullTo(LinkedHashSet()) { it.staticCoverFormat }
-        FormatScope.BOTH -> buildSet {
-            for (t in tracks) {
-                t.animatedCoverFormat?.let(::add)
-                t.staticCoverFormat?.let(::add)
-            }
-        }
-    }
-
-    fun matchesFormat(tracks: List<Track>, formatKey: String): Boolean = when (formatScope) {
-        FormatScope.NONE -> false
-        FormatScope.ANIMATED -> tracks.any { it.animatedCoverFormat == formatKey }
-        FormatScope.STATIC -> tracks.any { it.staticCoverFormat == formatKey }
-        FormatScope.BOTH -> tracks.any { it.animatedCoverFormat == formatKey || it.staticCoverFormat == formatKey }
-    }
-
     companion object {
         // Animated artwork availability from artwork.m8tec.top, as the album row pills show it.
-        // Albums with animated artwork already saved count as known, so they're not in Animated available.
+        // Albums with animated artwork already saved count as known, so they're not in Available.
         private fun animStatus(tracks: List<Track>): Boolean? {
             val t = tracks.firstOrNull() ?: return null
             return AnimatedAvailability.statusOf(t.artistName, t.albumName)
         }
 
-        val BOTH = Filter("both", "Both", FormatScope.BOTH) { tracks ->
-            tracks.any { it.hasAnyCover }
-        }
-        val ANIMATED = Filter("animated", "Animated", FormatScope.ANIMATED) { tracks ->
-            tracks.any { it.hasAnimatedCover }
-        }
-        val ANIMATED_AVAILABLE = Filter("available", "Animated available", FormatScope.STATIC) { tracks ->
+        val ALL = Filter("all", "All") { true }
+        val ANIMATED_AVAILABLE = Filter("available", "Available") { tracks ->
             tracks.none { it.hasAnimatedCover } && animStatus(tracks) == true
         }
-        val STATIC = Filter("static", "Static", FormatScope.STATIC) { tracks ->
-            tracks.any { it.hasStaticCover }
+
+        val PARENTS = listOf(ALL, ANIMATED_AVAILABLE)
+
+        /** Cover file formats saved for the album, animated and static. */
+        fun formatsOf(tracks: List<Track>): Set<String> = buildSet {
+            for (t in tracks) {
+                t.animatedCoverFormat?.let(::add)
+                t.staticCoverFormat?.let(::add)
+            }
         }
 
-        val PARENTS = listOf(BOTH, ANIMATED, ANIMATED_AVAILABLE, STATIC)
+        fun hasFormat(tracks: List<Track>, formatKey: String): Boolean =
+            tracks.any { it.animatedCoverFormat == formatKey || it.staticCoverFormat == formatKey }
 
         /** Keys of the chips that depend on [AnimatedAvailability], refreshed when it changes. */
         val AVAILABILITY_KEYS = setOf(ANIMATED_AVAILABLE.key)
@@ -497,6 +463,6 @@ enum class Sort(val key: String, val label: String, val natural: Boolean) {
     MODIFIED("modified", "Date modified", false);
 
     companion object {
-        fun of(key: String?) = entries.firstOrNull { it.key == key } ?: ALBUM
+        fun of(key: String?) = entries.firstOrNull { it.key == key } ?: MODIFIED
     }
 }

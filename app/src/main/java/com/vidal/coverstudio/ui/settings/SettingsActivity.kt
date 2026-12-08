@@ -40,6 +40,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -56,6 +59,7 @@ import androidx.compose.material3.ListItemShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedListItem
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -71,8 +75,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -83,6 +92,7 @@ import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
@@ -135,16 +145,14 @@ class SettingsActivity : ComponentActivity() {
     private var groupByArtist by mutableStateOf(false)
 
     // Downloads — Animated
-    private var animEnabled by mutableStateOf(true)
+    private var animName by mutableStateOf(AppPrefs.DEFAULT_COVER_NAME)
     private var animTall by mutableStateOf(true)
     private var animQuality by mutableStateOf(AnimatedQualityPref.Q2160_HEVC.key)
     private var animFormat by mutableStateOf("mp4")
     private var animCheckAfterScan by mutableStateOf(false)
 
     // Downloads — Static
-    private var srcItunes by mutableStateOf(true)
-    private var srcDeezer by mutableStateOf(true)
-    private var srcCaa by mutableStateOf(true)
+    private var staticName by mutableStateOf(AppPrefs.DEFAULT_COVER_NAME)
     private var staticQuality by mutableStateOf("original")
     private var staticFormat by mutableStateOf("png")
 
@@ -207,15 +215,13 @@ class SettingsActivity : ComponentActivity() {
         folders = MusicFolder.load(prefs)
         groupByArtist = AppPrefs.groupByArtist(prefs)
 
-        animEnabled = AppPrefs.animEnabled(prefs)
+        animName = AppPrefs.animName(prefs)
         animTall = AppPrefs.animTall(prefs)
         animQuality = AppPrefs.animQuality(prefs).key
         animFormat = AppPrefs.animFormat(prefs).key
         animCheckAfterScan = AppPrefs.animCheckAfterScan(prefs)
 
-        srcItunes = prefs.getBoolean(AppPrefs.SRC_ITUNES, true)
-        srcDeezer = prefs.getBoolean(AppPrefs.SRC_DEEZER, true)
-        srcCaa = prefs.getBoolean(AppPrefs.SRC_CAA, true)
+        staticName = AppPrefs.staticName(prefs)
         staticQuality = AppPrefs.staticQuality(prefs).key
         staticFormat = AppPrefs.staticFormat(prefs).key
 
@@ -232,6 +238,11 @@ class SettingsActivity : ComponentActivity() {
     private fun foldersChanged() = folders.map { it.encode() }.toSet() != MusicFolder.load(prefs).map { it.encode() }.toSet()
 
     private fun commit() {
+        val cleanAnimName = AppPrefs.sanitizeCoverName(animName)
+        val cleanStaticName = AppPrefs.sanitizeCoverName(staticName)
+        if (cleanAnimName != AppPrefs.animName(prefs) || cleanStaticName != AppPrefs.staticName(prefs)) {
+            ScanJob.needsRescan = true
+        }
         if (foldersChanged()) {
             MusicFolder.save(prefs, folders)
             MusicFolder.releaseUnused(contentResolver, prefs)
@@ -244,14 +255,12 @@ class SettingsActivity : ComponentActivity() {
             .putBoolean(AppPrefs.DYNAMIC, dynamic)
             .putBoolean(AppPrefs.BLACK, black)
             .putBoolean(AppPrefs.GROUP_BY_ARTIST, groupByArtist)
-            .putBoolean(AppPrefs.ANIM_ENABLED, animEnabled)
+            .putString(AppPrefs.ANIM_NAME, cleanAnimName)
             .putBoolean(AppPrefs.ANIM_TALL, animTall)
             .putString(AppPrefs.ANIM_QUALITY, animQuality)
             .putString(AppPrefs.ANIM_FORMAT, animFormat)
             .putBoolean(AppPrefs.ANIM_CHECK_AFTER_SCAN, animCheckAfterScan)
-            .putBoolean(AppPrefs.SRC_ITUNES, srcItunes)
-            .putBoolean(AppPrefs.SRC_DEEZER, srcDeezer)
-            .putBoolean(AppPrefs.SRC_CAA, srcCaa)
+            .putString(AppPrefs.STATIC_NAME, cleanStaticName)
             .putString(AppPrefs.STATIC_QUALITY, staticQuality)
             .putString(AppPrefs.STATIC_FORMAT, staticFormat)
             .apply()
@@ -368,7 +377,7 @@ class SettingsActivity : ComponentActivity() {
         Group {
             item { CategoryRow("Appearance and behavior", "Theme, colors", R.drawable.ic_palette, it) { page = SettingsPage.APPEARANCE } }
             item { CategoryRow("Library", librarySummary, R.drawable.ic_folder, it) { page = SettingsPage.LIBRARY } }
-            item { CategoryRow("Downloads", "Animated & static sources, quality, format", R.drawable.ic_download, it) { page = SettingsPage.DOWNLOADS } }
+            item { CategoryRow("Downloads", "Animated & static name, quality, format", R.drawable.ic_download, it) { page = SettingsPage.DOWNLOADS } }
             item { CategoryRow("About", "Version $version", R.drawable.ic_info, it) { page = SettingsPage.ABOUT } }
         }
     }
@@ -445,7 +454,7 @@ class SettingsActivity : ComponentActivity() {
             !hasFolders -> "Add a music folder first to scan your library."
             scanning && scanState.found >= 0 -> "${nf.plural(scanState.found, "song", "songs")} found so far…"
             scanning -> "Querying MediaStore…"
-            else -> "Scan your music folders for new or updated albums and covers."
+            else -> null
         }
         val enabled = hasFolders && !scanning
 
@@ -454,9 +463,9 @@ class SettingsActivity : ComponentActivity() {
             enabled = enabled,
             shapes = shapes,
             colors = rowColors,
-            contentPadding = PaddingValues(start = 20.dp, top = 14.dp, end = 16.dp, bottom = 14.dp),
+            contentPadding = PaddingValues(start = 20.dp, top = if (subtitle == null) 16.dp else 14.dp, end = 16.dp, bottom = if (subtitle == null) 16.dp else 14.dp),
             verticalAlignment = Alignment.CenterVertically,
-            supportingContent = { Text(subtitle, style = subtitleStyle, color = colors.onSurfaceVariant) },
+            supportingContent = subtitle?.let { s -> { Text(s, style = subtitleStyle, color = colors.onSurfaceVariant) } },
             trailingContent = {
                 Icon(
                     painterResource(R.drawable.ic_refresh),
@@ -481,8 +490,8 @@ class SettingsActivity : ComponentActivity() {
         Header("Animated artwork")
         Group {
             item {
-                SwitchRow("artwork.m8tec.top", animEnabled, it, AnnotatedString("Fetch Apple Music animated artwork via artwork.m8tec.top.")) { v ->
-                    animEnabled = v; commit()
+                NameRow("Default name", animName, it) { v ->
+                    animName = v; commit()
                 }
             }
             item {
@@ -499,7 +508,7 @@ class SettingsActivity : ComponentActivity() {
             }
             item {
                 val entries = AnimatedFormat.entries
-                ChoiceRow("Default format", "WebP converts frames locally from the MP4 stream.", entries.map { e -> e.label }, entries.indexOf(AnimatedFormat.of(animFormat)), it) { i ->
+                ChoiceRow("Default format", "WebP converts from MP4 locally.", entries.map { e -> e.label }, entries.indexOf(AnimatedFormat.of(animFormat)), it) { i ->
                     animFormat = entries[i].key; commit()
                 }
             }
@@ -508,8 +517,6 @@ class SettingsActivity : ComponentActivity() {
                     "Check new albums after scan",
                     animCheckAfterScan,
                     it,
-                    AnnotatedString("After each scan, checks albums that haven't been checked yet, in the background."),
-                    enabled = animEnabled,
                 ) { v -> animCheckAfterScan = v; commit() }
             }
             item {
@@ -519,33 +526,28 @@ class SettingsActivity : ComponentActivity() {
                     AvailabilityChecker.uncheckedOf(AlbumLibrary.allAlbums(ScanJob.tracksSnapshot())).size
                 }
                 val neverChecked = remember(availVersion) { AnimatedAvailability.checkedCount == 0 }
-                val canStop = check.running && !check.revealMode
+                val canStop = check.running
                 ActionRow(
-                    when {
-                        check.running && check.revealMode -> "Checking availability…"
-                        check.running -> "Stop checking"
-                        else -> "Check availability for every album"
-                    },
+                    if (check.running) "Stop checking" else "Check availability for every album",
                     when {
                         check.running -> "Checked ${check.done} of ${check.total}. Progress also shows on the main screen."
                         unchecked == 0 -> "Every album has been checked."
                         neverChecked -> AvailabilityChecker.INTRO
-                        else -> "${nf.plural(unchecked, "album hasn't", "albums haven't")} been checked if they have animated artwork available yet. Up to 3 checks a second, in the background."
+                        else -> "${nf.plural(unchecked, "album hasn't", "albums haven't")} been checked if they have animated artwork available yet."
                     },
-                    enabled = animEnabled && (canStop || (!check.running && unchecked > 0)),
+                    enabled = canStop || unchecked > 0,
                     shapes = it,
                     icon = if (canStop) R.drawable.ic_stop else R.drawable.ic_search,
                     destructive = false,
                 ) {
                     if (canStop) {
                         AvailabilityChecker.stop()
-                    } else if (!check.running) {
+                    } else {
                         requestNotificationsIfNeeded()
                         val sort = AppPrefs.sort(prefs)
                         val asc = AppPrefs.sortAsc(prefs, sort)
                         val sortedAlbums = AlbumLibrary.allAlbumsSorted(ScanJob.tracksSnapshot(), sort, asc, groupByArtist)
-                        val revealMode = !prefs.getBoolean(AvailabilityChecker.PREF_INTRO_DONE, false)
-                        val msg = when (val res = AvailabilityChecker.start(this@SettingsActivity, sortedAlbums, revealMode = revealMode)) {
+                        val msg = when (val res = AvailabilityChecker.start(this@SettingsActivity, sortedAlbums)) {
                             is AvailabilityChecker.StartResult.Started ->
                                 "Checking ${nf.plural(res.count, "album", "albums")} for animated artwork"
                             AvailabilityChecker.StartResult.Busy ->
@@ -564,7 +566,7 @@ class SettingsActivity : ComponentActivity() {
                     when {
                         check.running -> "Wait until the availability check finishes."
                         n == 0 -> "No albums have been checked for animated artwork."
-                        else -> "${nf.plural(n, "album has", "albums have")} been checked for animated artwork. Erasing lets the app check them again."
+                        else -> "Erasing lets the app check them again."
                     },
                     enabled = n > 0 && !check.running,
                     shapes = it,
@@ -575,11 +577,13 @@ class SettingsActivity : ComponentActivity() {
             }
         }
 
-        Header("Static covers")
+        Header("Static cover")
         Group {
-            item { SwitchRow("iTunes", srcItunes, it) { v -> srcItunes = v; commit() } }
-            item { SwitchRow("Deezer", srcDeezer, it) { v -> srcDeezer = v; commit() } }
-            item { SwitchRow("Cover Art Archive", srcCaa, it, AnnotatedString("Uses MusicBrainz + Cover Art Archive.")) { v -> srcCaa = v; commit() } }
+            item {
+                NameRow("Default name", staticName, it) { v ->
+                    staticName = v; commit()
+                }
+            }
             item {
                 val entries = StaticQuality.entries
                 ChoiceRow("Default quality", null, entries.map { e -> e.label }, entries.indexOf(StaticQuality.of(staticQuality)), it) { i ->
@@ -709,6 +713,75 @@ class SettingsActivity : ComponentActivity() {
                 )
             },
         ) { Text(title, style = titleStyle, color = MaterialTheme.colorScheme.onSurface) }
+    }
+
+    @Composable
+    private fun NameRow(title: String, value: String, shapes: ListItemShapes, onChange: (String) -> Unit) {
+        val colors = MaterialTheme.colorScheme
+        val surfaces = LocalAppSurfaces.current
+        val focusManager = LocalFocusManager.current
+        val focusRequester = remember { FocusRequester() }
+        var draft by remember { mutableStateOf(value) }
+        var focused by remember { mutableStateOf(false) }
+        LaunchedEffect(value) {
+            if (!focused && draft != value) draft = value
+        }
+        SegmentedListItem(
+            onClick = { focusRequester.requestFocus() },
+            shapes = shapes,
+            colors = rowColors,
+            contentPadding = PaddingValues(start = 20.dp, top = 14.dp, end = 16.dp, bottom = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            trailingContent = {
+                Surface(
+                    shape = CircleShape,
+                    color = surfaces.inset,
+                    modifier = Modifier.width(140.dp).heightIn(min = 40.dp),
+                ) {
+                    Box(
+                        Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        if (draft.isEmpty()) {
+                            Text(
+                                AppPrefs.DEFAULT_COVER_NAME,
+                                style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp),
+                                color = colors.onSurfaceVariant.copy(alpha = 0.6f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        BasicTextField(
+                            value = draft,
+                            onValueChange = { raw ->
+                                val filtered = raw.replace(Regex("[/\\\\:*?\"<>|\\n\\r\\t\\u0000]"), "")
+                                draft = filtered
+                                if (filtered.isNotBlank()) {
+                                    onChange(AppPrefs.sanitizeCoverName(filtered))
+                                }
+                            },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp, color = colors.onSurface),
+                            cursorBrush = SolidColor(colors.primary),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(focusRequester)
+                                .onFocusChanged { fs ->
+                                    focused = fs.isFocused
+                                    if (!fs.isFocused) {
+                                        val clean = AppPrefs.sanitizeCoverName(draft)
+                                        draft = clean
+                                        onChange(clean)
+                                    }
+                                }
+                                .semantics { contentDescription = "$title: $draft" },
+                        )
+                    }
+                }
+            },
+        ) { Text(title, style = titleStyle, color = colors.onSurface) }
     }
 
     @Composable
@@ -879,6 +952,8 @@ class SettingsActivity : ComponentActivity() {
         fun link(label: String, url: String) = withLink(LinkAnnotation.Url(url, style)) { append(label) }
         append("Animated artwork from ")
         link("artwork.m8tec.top", "https://artwork.m8tec.top")
+        append(" and ")
+        link("covers.musichoarders.xyz", "https://covers.musichoarders.xyz")
         append("\nStatic covers from iTunes, Deezer and ")
         link("Cover Art Archive", "https://coverartarchive.org")
         append("\nDesigned by ")

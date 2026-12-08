@@ -15,13 +15,17 @@ import com.vidal.coverstudio.net.AnimatedQualityPref
 import com.vidal.coverstudio.net.AnimatedVariant
 import com.vidal.coverstudio.net.ArtworkM8tecApi
 import com.vidal.coverstudio.net.Net
+import com.vidal.coverstudio.net.PickedAnimatedCover
 import com.vidal.coverstudio.net.StaticCoverApi
 import com.vidal.coverstudio.net.StaticCoverCandidate
 import com.vidal.coverstudio.net.StaticFormat
 import com.vidal.coverstudio.net.StaticQuality
 import com.vidal.coverstudio.net.StaticSource
 import com.vidal.coverstudio.scan.CoverFiles
+import com.vidal.coverstudio.scan.CoverMeta
+import com.vidal.coverstudio.scan.CoverMetadata
 import com.vidal.coverstudio.scan.PathDocMapper
+import com.vidal.coverstudio.util.AppPrefs
 import com.vidal.coverstudio.util.CrashLog
 import com.vidal.coverstudio.util.SafeWrite
 import java.io.ByteArrayOutputStream
@@ -206,6 +210,16 @@ object CoverDownloadManager {
         }
     }
 
+    private fun animCoverFileName(ctx: Context, format: AnimatedFormat): String {
+        val prefs = ctx.applicationContext.getSharedPreferences(AppPrefs.PREFS_NAME, Context.MODE_PRIVATE)
+        return "${AppPrefs.animName(prefs)}.${format.ext}"
+    }
+
+    private fun staticCoverFileName(ctx: Context, format: StaticFormat): String {
+        val prefs = ctx.applicationContext.getSharedPreferences(AppPrefs.PREFS_NAME, Context.MODE_PRIVATE)
+        return "${AppPrefs.staticName(prefs)}.${format.ext}"
+    }
+
     fun downloadAnimated(
         ctx: Context,
         album: AlbumItem,
@@ -215,7 +229,8 @@ object CoverDownloadManager {
         onCompleted: () -> Unit,
     ) {
         val flag = AtomicBoolean(false)
-        val fileName = "cover.${format.ext}"
+        val app = ctx.applicationContext
+        val fileName = animCoverFileName(app, format)
         val runId: Long
         synchronized(startLock) {
             if (isBusy() || AvailabilityChecker.state.value.running) return
@@ -232,7 +247,6 @@ object CoverDownloadManager {
                 runId = runId,
             )
         }
-        val app = ctx.applicationContext
         CoverDownloadService.start(app)
         Thread {
             cleanupStaleTemps(app)
@@ -242,6 +256,7 @@ object CoverDownloadManager {
                     album = album,
                     variant = variant,
                     format = format,
+                    fileName = fileName,
                     covers = covers,
                     isCancelled = { flag.get() },
                     onStep = { p, indet, msg ->
@@ -249,6 +264,70 @@ object CoverDownloadManager {
                         CoverDownloadService.update(app)
                     },
                 )
+                _state.value = CoverTaskState(
+                    running = false,
+                    albumKey = album.key,
+                    mode = BatchCoverMode.ANIMATED,
+                    progress = 1f,
+                    completedMessage = "Saved $fileName",
+                    report = listOf(ReportEntry(album, ReportKind.ANIMATED, fileName, uri)),
+                    runId = runId,
+                )
+                onCompleted()
+            } catch (e: Throwable) {
+                _state.value = failedState(app, album, BatchCoverMode.ANIMATED, flag.get(), e, runId)
+            } finally {
+                CoverDownloadService.finish(app)
+            }
+        }.start()
+    }
+
+    fun downloadAnimatedFromUrl(
+        ctx: Context,
+        album: AlbumItem,
+        pick: PickedAnimatedCover,
+        format: AnimatedFormat,
+        covers: CoverLoader,
+        onCompleted: () -> Unit,
+    ) {
+        val flag = AtomicBoolean(false)
+        val app = ctx.applicationContext
+        val fileName = animCoverFileName(app, format)
+        val runId: Long
+        synchronized(startLock) {
+            if (isBusy() || AvailabilityChecker.state.value.running) return
+            cancelFlag = flag
+            runId = runSeq.incrementAndGet()
+            val verb = if (fileName.lowercase() in album.existingFileNames) "Replacing" else "Downloading"
+            val dims = pick.dimensionsLabel?.let { "$it " }.orEmpty()
+            _state.value = CoverTaskState(
+                running = true,
+                albumKey = album.key,
+                mode = BatchCoverMode.ANIMATED,
+                progress = 0f,
+                indeterminate = true,
+                status = "$verb $dims${format.label}…",
+                runId = runId,
+            )
+        }
+        CoverDownloadService.start(app)
+        Thread {
+            cleanupStaleTemps(app)
+            try {
+                val uri = performAnimatedUrlSave(
+                    app = app,
+                    album = album,
+                    pick = pick,
+                    format = format,
+                    fileName = fileName,
+                    covers = covers,
+                    isCancelled = { flag.get() },
+                    onStep = { p, indet, msg ->
+                        _state.update { it.copy(progress = p, indeterminate = indet, status = msg) }
+                        CoverDownloadService.update(app)
+                    },
+                )
+                AnimatedAvailability.markAvailable(album)
                 _state.value = CoverTaskState(
                     running = false,
                     albumKey = album.key,
@@ -297,7 +376,8 @@ object CoverDownloadManager {
         onCompleted: () -> Unit,
     ) {
         val flag = AtomicBoolean(false)
-        val fileName = "cover.${format.ext}"
+        val app = ctx.applicationContext
+        val fileName = staticCoverFileName(app, format)
         val runId: Long
         synchronized(startLock) {
             if (isBusy() || AvailabilityChecker.state.value.running) return
@@ -314,7 +394,6 @@ object CoverDownloadManager {
                 runId = runId,
             )
         }
-        val app = ctx.applicationContext
         CoverDownloadService.start(app)
         Thread {
             try {
@@ -324,6 +403,7 @@ object CoverDownloadManager {
                     candidate = candidate,
                     quality = quality,
                     format = format,
+                    fileName = fileName,
                     covers = covers,
                     isCancelled = { flag.get() },
                     onStep = { p, indet, msg ->
@@ -425,11 +505,13 @@ object CoverDownloadManager {
                                     notFound++
                                     entries += ReportEntry(album, ReportKind.NOT_FOUND, note = "No animated artwork on artwork.m8tec.top")
                                 } else {
+                                    val fileName = animCoverFileName(app, format)
                                     val uri = performAnimatedSave(
                                         app = app,
                                         album = album,
                                         variant = variant,
                                         format = format,
+                                        fileName = fileName,
                                         covers = covers,
                                         isCancelled = { flag.get() },
                                         onStep = { p, _, msg ->
@@ -438,7 +520,7 @@ object CoverDownloadManager {
                                         },
                                     )
                                     saved++
-                                    entries += ReportEntry(album, ReportKind.ANIMATED, "cover.${format.ext}", uri)
+                                    entries += ReportEntry(album, ReportKind.ANIMATED, fileName, uri)
                                     onAlbumUpdated()
                                 }
                             }
@@ -562,12 +644,14 @@ object CoverDownloadManager {
                                 }
                             }
                         } else {
+                            val fileName = staticCoverFileName(app, format)
                             val uri = performStaticSave(
                                 app = app,
                                 album = album,
                                 candidate = cand,
                                 quality = quality,
                                 format = format,
+                                fileName = fileName,
                                 covers = covers,
                                 isCancelled = { flag.get() },
                                 onStep = { p, _, msg ->
@@ -576,7 +660,7 @@ object CoverDownloadManager {
                                 },
                             )
                             saved++
-                            entries += ReportEntry(album, ReportKind.STATIC, "cover.${format.ext}", uri)
+                            entries += ReportEntry(album, ReportKind.STATIC, fileName, uri)
                             onAlbumUpdated()
                         }
                     } catch (e: Throwable) {
@@ -658,14 +742,13 @@ object CoverDownloadManager {
         album: AlbumItem,
         variant: AnimatedVariant,
         format: AnimatedFormat,
+        fileName: String,
         covers: CoverLoader,
         isCancelled: () -> Boolean,
         onStep: (Float, Boolean, String) -> Unit,
     ): Uri? {
-        val fileName = "cover.${format.ext}"
         val seq = tmpSeq.incrementAndGet()
         val tmpMp4 = File(app.cacheDir, "anim_dl_$seq.mp4")
-        val tmpWebp = File(app.cacheDir, "anim_dl_$seq.webp")
         try {
             ArtworkM8tecApi.downloadMp4(
                 variant = variant,
@@ -677,21 +760,110 @@ object CoverDownloadManager {
                 isCancelled = isCancelled,
             )
             if (isCancelled()) error("Cancelled")
+            return finalizeAnimatedSave(
+                app = app,
+                album = album,
+                tmpMp4 = tmpMp4,
+                format = format,
+                fileName = fileName,
+                maxDimension = minOf(maxOf(variant.width, variant.height), 1080),
+                fallbackMeta = CoverMeta(variant.width, variant.height, variant.codecLabel),
+                covers = covers,
+                isCancelled = isCancelled,
+                onStep = onStep,
+            )
+        } finally {
+            tmpMp4.delete()
+        }
+    }
 
-            val sourceFile = if (format == AnimatedFormat.WEBP) {
+    private fun performAnimatedUrlSave(
+        app: Context,
+        album: AlbumItem,
+        pick: PickedAnimatedCover,
+        format: AnimatedFormat,
+        fileName: String,
+        covers: CoverLoader,
+        isCancelled: () -> Boolean,
+        onStep: (Float, Boolean, String) -> Unit,
+    ): Uri? {
+        val seq = tmpSeq.incrementAndGet()
+        val tmpMp4 = File(app.cacheDir, "anim_dl_$seq.mp4")
+        try {
+            val dims = pick.dimensionsLabel?.let { "$it " }.orEmpty()
+            Net.downloadToFile(
+                url = pick.url,
+                destFile = tmpMp4,
+                label = "Animated Artwork MP4",
+                onProgress = { done, total ->
+                    val p = if (total > 0) (done.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                    val scaled = if (format == AnimatedFormat.MP4) p * 0.9f else p * 0.35f
+                    val pct = if (total > 0) " ${(p * 100).toInt()}%" else ""
+                    onStep(scaled, total <= 0 || p <= 0.01f, "Downloading ${dims}MP4…$pct")
+                },
+                isCancelled = isCancelled,
+            )
+            if (isCancelled()) error("Cancelled")
+            val maxDim = if (pick.width > 0 || pick.height > 0) {
+                minOf(maxOf(pick.width, pick.height), 1080)
+            } else {
+                1080
+            }
+            return finalizeAnimatedSave(
+                app = app,
+                album = album,
+                tmpMp4 = tmpMp4,
+                format = format,
+                fileName = fileName,
+                maxDimension = maxDim,
+                fallbackMeta = CoverMeta(pick.width, pick.height),
+                covers = covers,
+                isCancelled = isCancelled,
+                onStep = onStep,
+            )
+        } finally {
+            tmpMp4.delete()
+        }
+    }
+
+    private fun finalizeAnimatedSave(
+        app: Context,
+        album: AlbumItem,
+        tmpMp4: File,
+        format: AnimatedFormat,
+        fileName: String,
+        maxDimension: Int,
+        fallbackMeta: CoverMeta,
+        covers: CoverLoader,
+        isCancelled: () -> Boolean,
+        onStep: (Float, Boolean, String) -> Unit,
+    ): Uri? {
+        val seq = tmpSeq.incrementAndGet()
+        val tmpWebp = File(app.cacheDir, "anim_dl_$seq.webp")
+        try {
+            val sourceFile: File
+            val meta: CoverMeta
+            if (format == AnimatedFormat.WEBP) {
                 onStep(0.35f, false, "Converting frames to animated WebP…")
                 Mp4ToWebpConverter.convert(
                     mp4File = tmpMp4,
                     webpOut = tmpWebp,
-                    maxDimension = minOf(maxOf(variant.width, variant.height), 1080),
+                    maxDimension = maxDimension,
                     onProgress = { p ->
                         onStep(0.35f + p * 0.55f, false, "Encoding WebP… ${(p * 100).toInt()}%")
                     },
                     isCancelled = isCancelled,
                 )
-                tmpWebp
+                sourceFile = tmpWebp
+                meta = CoverMetadata.probeImageFile(tmpWebp)
             } else {
-                tmpMp4
+                sourceFile = tmpMp4
+                val probed = CoverMetadata.probeVideoFile(tmpMp4)
+                meta = CoverMeta(
+                    width = if (probed.width > 0) probed.width else fallbackMeta.width,
+                    height = if (probed.height > 0) probed.height else fallbackMeta.height,
+                    codec = probed.codec ?: fallbackMeta.codec,
+                )
             }
 
             if (isCancelled()) error("Cancelled")
@@ -702,6 +874,7 @@ object CoverDownloadManager {
                 album = album,
                 fileName = fileName,
                 animated = true,
+                meta = meta,
                 covers = covers,
                 expectedSize = expectedLen,
                 writeTo = { out ->
@@ -716,7 +889,6 @@ object CoverDownloadManager {
                 },
             )
         } finally {
-            tmpMp4.delete()
             tmpWebp.delete()
         }
     }
@@ -727,11 +899,11 @@ object CoverDownloadManager {
         candidate: StaticCoverCandidate,
         quality: StaticQuality,
         format: StaticFormat,
+        fileName: String,
         covers: CoverLoader,
         isCancelled: () -> Boolean,
         onStep: (Float, Boolean, String) -> Unit,
     ): Uri? {
-        val fileName = "cover.${format.ext}"
         val url = candidate.urlFor(quality)
         val raw = StaticPrefetch.take(url)
             ?: Net.getBytes(url, label = candidate.source.label, isCancelled = isCancelled)
@@ -740,6 +912,7 @@ object CoverDownloadManager {
 
         onStep(0.65f, false, "Preparing $fileName…")
         val encoded = encodeStaticCover(raw, quality, format)
+        val meta = CoverMetadata.probeImageBytes(encoded)
 
         if (isCancelled()) error("Cancelled")
         onStep(0.85f, false, "Saving $fileName…")
@@ -748,6 +921,7 @@ object CoverDownloadManager {
             album = album,
             fileName = fileName,
             animated = false,
+            meta = meta,
             covers = covers,
             expectedSize = encoded.size.toLong(),
             writeTo = { out -> out.write(encoded) },
@@ -759,13 +933,14 @@ object CoverDownloadManager {
         album: AlbumItem,
         fileName: String,
         animated: Boolean,
+        meta: CoverMeta,
         covers: CoverLoader,
         expectedSize: Long,
         writeTo: (OutputStream) -> Unit,
     ): Uri? {
         var savedUri: Uri? = null
         val scanPaths = mutableListOf<String>()
-        val isWebp = fileName.equals("cover.webp", ignoreCase = true)
+        val isWebp = fileName.endsWith(".webp", ignoreCase = true)
         for ((tree, dirId) in album.dirs) {
             val existingId = album.tracks.firstOrNull { t ->
                 t.dirId == dirId && if (animated) t.animatedCoverName.equals(fileName, true) else t.staticCoverName.equals(fileName, true)
@@ -797,18 +972,28 @@ object CoverDownloadManager {
                     if (animated) {
                         t.animatedCoverId = newId
                         t.animatedCoverName = fileName
-                        if (isWebp && t.staticCoverName.equals("cover.webp", true)) {
+                        t.animatedCoverWidth = meta.width
+                        t.animatedCoverHeight = meta.height
+                        t.animatedCoverCodec = meta.codec
+                        if (isWebp && t.staticCoverName.equals(fileName, true)) {
                             t.staticCoverId = null
                             t.staticCoverName = null
                             t.staticMediaId = null
+                            t.staticCoverWidth = 0
+                            t.staticCoverHeight = 0
                         }
                     } else {
                         t.staticCoverId = newId
                         t.staticCoverName = fileName
                         t.staticMediaId = null
-                        if (isWebp && t.animatedCoverName.equals("cover.webp", true)) {
+                        t.staticCoverWidth = meta.width
+                        t.staticCoverHeight = meta.height
+                        if (isWebp && t.animatedCoverName.equals(fileName, true)) {
                             t.animatedCoverId = null
                             t.animatedCoverName = null
+                            t.animatedCoverWidth = 0
+                            t.animatedCoverHeight = 0
+                            t.animatedCoverCodec = null
                         }
                     }
                 }

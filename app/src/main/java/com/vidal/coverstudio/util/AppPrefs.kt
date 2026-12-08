@@ -10,11 +10,11 @@ import com.vidal.coverstudio.net.AnimatedFormat
 import com.vidal.coverstudio.net.AnimatedQualityPref
 import com.vidal.coverstudio.net.StaticFormat
 import com.vidal.coverstudio.net.StaticQuality
-import com.vidal.coverstudio.net.StaticSource
 
 /** Centralized SharedPreferences keys and typed readers for app-wide settings. */
 object AppPrefs {
     const val PREFS_NAME = "app"
+    const val DEFAULT_COVER_NAME = "cover"
 
     const val THEME = "theme"
     const val DYNAMIC = "dynamic"
@@ -24,20 +24,31 @@ object AppPrefs {
     const val SORT_ASC = "sortAsc"
     const val MEDIA_PERM_ASKED = "mediaPermAsked"
 
-    const val ANIM_ENABLED = "anim_enabled"
+    const val ANIM_NAME = "anim_name"
     const val ANIM_TALL = "anim_tall"
     const val ANIM_QUALITY = "anim_quality"
     const val ANIM_FORMAT = "anim_format"
     const val ANIM_CHECK_AFTER_SCAN = "anim_check_after_scan"
     const val ANIM_INTRO_DONE = "anim_check_intro_done"
 
-    const val SRC_ITUNES = "src_itunes"
-    const val SRC_DEEZER = "src_deezer"
-    const val SRC_CAA = "src_caa"
+    const val STATIC_NAME = "static_name"
     const val STATIC_QUALITY = "static_quality"
     const val STATIC_FORMAT = "static_format"
 
-    fun animEnabled(prefs: SharedPreferences): Boolean = prefs.getBoolean(ANIM_ENABLED, true)
+    private val INVALID_FILE_CHARS = Regex("[/\\\\:*?\"<>|\\n\\r\\t\\u0000]")
+    private val KNOWN_EXT_SUFFIX = Regex("\\.(mp4|webp|png|jpe?g)$", RegexOption.IGNORE_CASE)
+
+    fun sanitizeCoverName(raw: String?): String {
+        if (raw == null) return DEFAULT_COVER_NAME
+        var s = raw.replace(INVALID_FILE_CHARS, "").trim().trimEnd('.', ' ')
+        val stripped = s.replace(KNOWN_EXT_SUFFIX, "")
+        if (stripped.isNotBlank() && stripped != s) {
+            s = stripped.trim().trimEnd('.', ' ')
+        }
+        return if (s.isEmpty() || s == "." || s == "..") DEFAULT_COVER_NAME else s
+    }
+
+    fun animName(prefs: SharedPreferences): String = sanitizeCoverName(prefs.getString(ANIM_NAME, DEFAULT_COVER_NAME))
     fun animTall(prefs: SharedPreferences): Boolean = prefs.getBoolean(ANIM_TALL, true)
     fun animQuality(prefs: SharedPreferences): AnimatedQualityPref =
         AnimatedQualityPref.of(prefs.getString(ANIM_QUALITY, AnimatedQualityPref.Q2160_HEVC.key))
@@ -45,16 +56,11 @@ object AppPrefs {
         AnimatedFormat.of(prefs.getString(ANIM_FORMAT, AnimatedFormat.MP4.key))
     fun animCheckAfterScan(prefs: SharedPreferences): Boolean = prefs.getBoolean(ANIM_CHECK_AFTER_SCAN, false)
 
+    fun staticName(prefs: SharedPreferences): String = sanitizeCoverName(prefs.getString(STATIC_NAME, DEFAULT_COVER_NAME))
     fun staticQuality(prefs: SharedPreferences): StaticQuality =
         StaticQuality.of(prefs.getString(STATIC_QUALITY, StaticQuality.ORIGINAL.key))
     fun staticFormat(prefs: SharedPreferences): StaticFormat =
         StaticFormat.of(prefs.getString(STATIC_FORMAT, StaticFormat.PNG.key))
-
-    fun enabledStaticSources(prefs: SharedPreferences): Set<StaticSource> = buildSet {
-        if (prefs.getBoolean(SRC_ITUNES, true)) add(StaticSource.ITUNES)
-        if (prefs.getBoolean(SRC_DEEZER, true)) add(StaticSource.DEEZER)
-        if (prefs.getBoolean(SRC_CAA, true)) add(StaticSource.COVER_ART_ARCHIVE)
-    }
 
     fun groupByArtist(prefs: SharedPreferences): Boolean = prefs.getBoolean(GROUP_BY_ARTIST, false)
     fun sort(prefs: SharedPreferences): Sort = Sort.of(prefs.getString(SORT, null))

@@ -37,6 +37,7 @@ class CoverDownloadService : Service() {
             CoverDownloadManager.stopBatch()
             CoverDownloadManager.cancel()
             AvailabilityChecker.stop()
+            MusicHoardersPicker.cancel()
             if (isWorkActive()) notifyProgress(this, nm)
             else stopCleanly(startId)
             return START_NOT_STICKY
@@ -86,7 +87,8 @@ class CoverDownloadService : Service() {
     override fun onTimeout(startId: Int, fgsType: Int) {
         CoverDownloadManager.stopBatch()
         CoverDownloadManager.cancel()
-        AvailabilityChecker.stop(force = true)
+        AvailabilityChecker.stop()
+        MusicHoardersPicker.cancel()
         stopCleanly(startId)
     }
 
@@ -94,7 +96,8 @@ class CoverDownloadService : Service() {
         if (isWorkActive()) {
             CoverDownloadManager.stopBatch()
             CoverDownloadManager.cancel()
-            AvailabilityChecker.stop(force = true)
+            AvailabilityChecker.stop()
+            MusicHoardersPicker.cancel()
         }
         foreground = false
         if (pendingStarts.get() == 0) started = false
@@ -115,7 +118,8 @@ class CoverDownloadService : Service() {
         private val pendingStarts = AtomicInteger(0)
         @Volatile private var lastUpdateMs = 0L
 
-        private fun isWorkActive(): Boolean = CoverDownloadManager.isBusy() || AvailabilityChecker.state.value.running
+        private fun isWorkActive(): Boolean =
+            CoverDownloadManager.isBusy() || AvailabilityChecker.state.value.running || MusicHoardersPicker.isWaiting()
 
         private fun ensureChannels(nm: NotificationManager) {
             nm.createNotificationChannel(
@@ -174,6 +178,13 @@ class CoverDownloadService : Service() {
                     progress = check.done.coerceIn(0, max)
                     indet = check.done == 0
                 }
+                MusicHoardersPicker.isWaiting() -> {
+                    title = "Waiting for animated cover pick"
+                    text = MusicHoardersPicker.waitingAlbumName.orEmpty()
+                    max = 1
+                    progress = 0
+                    indet = true
+                }
                 else -> {
                     title = "Cover task"
                     text = ""
@@ -182,7 +193,6 @@ class CoverDownloadService : Service() {
                     indet = true
                 }
             }
-            val allowStop = !(check.running && check.revealMode && !batch.running && !single.running)
             val stopPi = PendingIntent.getService(
                 ctx,
                 1,
@@ -198,7 +208,7 @@ class CoverDownloadService : Service() {
                 .setOnlyAlertOnce(true)
                 .setContentIntent(openAppIntent(ctx))
                 .apply {
-                    if (allowStop) addAction(Notification.Action.Builder(null, "Stop", stopPi).build())
+                    addAction(Notification.Action.Builder(null, "Stop", stopPi).build())
                     if (Build.VERSION.SDK_INT >= 31) setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
                 }
                 .build()

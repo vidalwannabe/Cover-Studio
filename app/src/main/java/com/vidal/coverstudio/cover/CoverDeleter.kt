@@ -7,6 +7,9 @@ import android.os.Looper
 import android.provider.DocumentsContract
 import com.vidal.coverstudio.model.AlbumItem
 import com.vidal.coverstudio.scan.CoverFiles
+import com.vidal.coverstudio.scan.CoverMeta
+import com.vidal.coverstudio.scan.CoverMetadata
+import com.vidal.coverstudio.util.AppPrefs
 import com.vidal.coverstudio.util.SafeWrite
 import java.util.concurrent.Executors
 import java.util.concurrent.ThreadFactory
@@ -45,7 +48,6 @@ object CoverDeleter {
         val folderName: String get() = dirId.substringAfterLast(':').trimEnd('/').substringAfterLast('/').ifBlank { dirId }
     }
 
-    private val COVER_NAMES = (CoverFiles.STATIC_COVER_NAMES + CoverFiles.ANIMATED_COVER_NAMES).toSet()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val deletePool = Executors.newSingleThreadExecutor(ThreadFactory { r ->
         Thread(r, "cover-deleter").apply { isDaemon = true }
@@ -58,6 +60,8 @@ object CoverDeleter {
 
     /** Cover files in the folders of [albums]; a folder shared by several albums is listed once. */
     fun list(ctx: Context, albums: List<AlbumItem>): List<CoverFile> {
+        val prefs = ctx.applicationContext.getSharedPreferences(AppPrefs.PREFS_NAME, Context.MODE_PRIVATE)
+        val coverNames = CoverFiles.allCoverNames(prefs)
         val seenDirs = HashSet<Pair<Uri, String>>()
         val out = ArrayList<CoverFile>()
         for (album in albums) {
@@ -65,7 +69,7 @@ object CoverDeleter {
                 if (!seenDirs.add(tree to dirId)) continue
                 val children = runCatching { SafeWrite.listChildren(ctx.contentResolver, tree, dirId) }.getOrNull() ?: continue
                 for (c in children) {
-                    if (!c.isDir && c.name.lowercase() in COVER_NAMES) out += CoverFile(tree, dirId, c.id, c.name)
+                    if (!c.isDir && c.name.lowercase() in coverNames) out += CoverFile(tree, dirId, c.id, c.name)
                 }
             }
         }
@@ -145,6 +149,9 @@ object CoverDeleter {
 
     /** Re-reads SAF folder children for [album] and updates each track's cover pointers in place. */
     fun syncAlbumFolderCovers(ctx: Context, album: AlbumItem): Boolean {
+        val prefs = ctx.applicationContext.getSharedPreferences(AppPrefs.PREFS_NAME, Context.MODE_PRIVATE)
+        val staticNames = CoverFiles.staticCoverNames(prefs)
+        val animNames = CoverFiles.animatedCoverNames(prefs)
         var changed = false
         for ((tree, dirId) in album.dirs) {
             val children = runCatching { SafeWrite.listChildren(ctx.contentResolver, tree, dirId) }.getOrNull() ?: continue
@@ -154,11 +161,11 @@ object CoverDeleter {
                 CoverFiles.isAnimatedWebp(ctx.contentResolver, DocumentsContract.buildDocumentUriUsingTree(tree, id))
             }
 
-            val staticEntry = CoverFiles.STATIC_COVER_NAMES.firstNotNullOfOrNull { n ->
+            val staticEntry = staticNames.firstNotNullOfOrNull { n ->
                 val e = byName[n] ?: return@firstNotNullOfOrNull null
                 if (n.endsWith(".webp") && isAnimWebp(n, e.id)) null else e
             }
-            val animEntry = CoverFiles.ANIMATED_COVER_NAMES.firstNotNullOfOrNull { n ->
+            val animEntry = animNames.firstNotNullOfOrNull { n ->
                 val e = byName[n] ?: return@firstNotNullOfOrNull null
                 when {
                     n.endsWith(".mp4") -> e
@@ -166,18 +173,93 @@ object CoverDeleter {
                     else -> null
                 }
             }
+
+            var staticMeta: CoverMeta? = null
+            if (staticEntry != null && album.tracks.any {
+                    it.tree == tree && it.dirId == dirId && (it.staticCoverId != staticEntry.id || it.staticCoverWidth <= 0 || it.staticCoverHeight <= 0)
+                }
+            ) {
+                val uri = DocumentsContract.buildDocumentUriUsingTree(tree, staticEntry.id)
+                staticMeta = CoverMetadata.probeImage(ctx.contentResolver, uri)
+            }
+            var animMeta: CoverMeta? = null
+            if (animEntry != null && album.tracks.any {
+                    it.tree == tree && it.dirId == dirId && (
+                        it.animatedCoverId != animEntry.id ||
+                            it.animatedCoverWidth <= 0 ||
+                            it.animatedCoverHeight <= 0 ||
+                            (animEntry.name.endsWith(".mp4", ignoreCase = true) && it.animatedCoverCodec.isNullOrBlank())
+                        )
+                }
+            ) {
+                val uri = DocumentsContract.buildDocumentUriUsingTree(tree, animEntry.id)
+                animMeta = if (animEntry.name.endsWith(".mp4", ignoreCase = true)) {
+                    CoverMetadata.probeVideo(ctx, uri)
+                } else {
+                    CoverMetadata.probeImage(ctx.contentResolver, uri)
+                }
+            }
+
             for (t in album.tracks) {
                 if (t.tree == tree && t.dirId == dirId) {
-                    if (t.staticCoverId != staticEntry?.id || t.staticCoverName != staticEntry?.name) {
-                        t.staticCoverId = staticEntry?.id
-                        t.staticCoverName = staticEntry?.name
-                        if (staticEntry == null) t.staticMediaId = null
-                        changed = true
+                    if (staticEntry == null) {
+                        if (t.staticCoverId != null || t.staticCoverName != null || t.staticCoverWidth != 0 || t.staticCoverHeight != 0) {
+                            t.staticCoverId = null
+                            t.staticCoverName = null
+                            t.staticMediaId = null
+                            t.staticCoverWidth = 0
+                            t.staticCoverHeight = 0
+                            changed = true
+                        }
+                    } else {
+                        val sm = staticMeta
+                        val ptrChanged = t.staticCoverId != staticEntry.id || t.staticCoverName != staticEntry.name
+                        if (ptrChanged) {
+                            t.staticCoverId = staticEntry.id
+                            t.staticCoverName = staticEntry.name
+                            t.staticCoverWidth = sm?.width ?: 0
+                            t.staticCoverHeight = sm?.height ?: 0
+                            changed = true
+                        } else if (sm != null && sm.width > 0 && sm.height > 0 &&
+                            (t.staticCoverWidth != sm.width || t.staticCoverHeight != sm.height)
+                        ) {
+                            t.staticCoverWidth = sm.width
+                            t.staticCoverHeight = sm.height
+                            changed = true
+                        }
                     }
-                    if (t.animatedCoverId != animEntry?.id || t.animatedCoverName != animEntry?.name) {
-                        t.animatedCoverId = animEntry?.id
-                        t.animatedCoverName = animEntry?.name
-                        changed = true
+
+                    if (animEntry == null) {
+                        if (t.animatedCoverId != null || t.animatedCoverName != null || t.animatedCoverWidth != 0 || t.animatedCoverHeight != 0 || t.animatedCoverCodec != null) {
+                            t.animatedCoverId = null
+                            t.animatedCoverName = null
+                            t.animatedCoverWidth = 0
+                            t.animatedCoverHeight = 0
+                            t.animatedCoverCodec = null
+                            changed = true
+                        }
+                    } else {
+                        val am = animMeta
+                        val ptrChanged = t.animatedCoverId != animEntry.id || t.animatedCoverName != animEntry.name
+                        if (ptrChanged) {
+                            t.animatedCoverId = animEntry.id
+                            t.animatedCoverName = animEntry.name
+                            t.animatedCoverWidth = am?.width ?: 0
+                            t.animatedCoverHeight = am?.height ?: 0
+                            t.animatedCoverCodec = am?.codec
+                            changed = true
+                        } else if (am != null && (
+                                (am.width > 0 && am.height > 0 && (t.animatedCoverWidth != am.width || t.animatedCoverHeight != am.height)) ||
+                                    (!am.codec.isNullOrBlank() && t.animatedCoverCodec != am.codec)
+                                )
+                        ) {
+                            if (am.width > 0 && am.height > 0) {
+                                t.animatedCoverWidth = am.width
+                                t.animatedCoverHeight = am.height
+                            }
+                            if (!am.codec.isNullOrBlank()) t.animatedCoverCodec = am.codec
+                            changed = true
+                        }
                     }
                 }
             }
