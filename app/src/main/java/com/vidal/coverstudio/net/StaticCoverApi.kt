@@ -102,18 +102,9 @@ object StaticCoverApi {
 
     /**
      * Every matching cover, up to [perSource] per source (best first within each source), for the
-     * pick grid. Same image URLs are listed once.
+     * pick grid. Same image URLs are listed once. Also says whether any enabled source failed, so
+     * empty failures aren't cached.
      */
-    fun searchAllCandidates(
-        artist: String,
-        album: String,
-        enabledSources: Set<StaticSource>,
-        perSource: Int = 8,
-        isCancelled: () -> Boolean = { false },
-    ): List<StaticCoverCandidate> =
-        searchAllCandidatesWithStatus(artist, album, enabledSources, perSource, isCancelled).candidates
-
-    /** Same as [searchAllCandidates] plus whether any enabled source failed (so empty failures aren't cached). */
     fun searchAllCandidatesWithStatus(
         artist: String,
         album: String,
@@ -175,9 +166,6 @@ object StaticCoverApi {
             .sortedBy { it.first().source.ordinal }
         return results to (hadError.get() || isCancelled())
     }
-
-    fun searchItunes(artist: String, album: String, isCancelled: () -> Boolean = { false }): StaticCoverCandidate? =
-        searchItunesAll(artist, album, isCancelled).firstOrNull()
 
     fun searchItunesAll(
         artist: String,
@@ -394,9 +382,6 @@ object StaticCoverApi {
         }
         return out
     }
-
-    fun searchDeezer(artist: String, album: String, isCancelled: () -> Boolean = { false }): StaticCoverCandidate? =
-        searchDeezerAll(artist, album, isCancelled).firstOrNull()
 
     fun searchDeezerAll(artist: String, album: String, isCancelled: () -> Boolean = { false }): List<StaticCoverCandidate> {
         val main = AlbumQueryUtil.mainArtist(artist)

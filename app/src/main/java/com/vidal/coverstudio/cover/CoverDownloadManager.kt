@@ -51,7 +51,6 @@ data class CoverTaskState(
     val indeterminate: Boolean = false,
     val status: String = "",
     val error: String? = null,
-    val completedMessage: String? = null,
     /** Set when a single download ends (saved or failed, not cancelled): drives the card's report. */
     val report: List<ReportEntry>? = null,
     val runId: Long = 0L,
@@ -206,7 +205,7 @@ object CoverDownloadManager {
 
     fun clearOutcome() {
         _state.update { cur ->
-            if (!cur.running) cur.copy(error = null, completedMessage = null, status = "", report = null) else cur
+            if (!cur.running) cur.copy(error = null, status = "", report = null) else cur
         }
     }
 
@@ -269,7 +268,6 @@ object CoverDownloadManager {
                     albumKey = album.key,
                     mode = BatchCoverMode.ANIMATED,
                     progress = 1f,
-                    completedMessage = "Saved $fileName",
                     report = listOf(ReportEntry(album, ReportKind.ANIMATED, fileName, uri)),
                     runId = runId,
                 )
@@ -333,7 +331,6 @@ object CoverDownloadManager {
                     albumKey = album.key,
                     mode = BatchCoverMode.ANIMATED,
                     progress = 1f,
-                    completedMessage = "Saved $fileName",
                     report = listOf(ReportEntry(album, ReportKind.ANIMATED, fileName, uri)),
                     runId = runId,
                 )
@@ -416,7 +413,6 @@ object CoverDownloadManager {
                     albumKey = album.key,
                     mode = BatchCoverMode.STATIC,
                     progress = 1f,
-                    completedMessage = "Saved $fileName",
                     report = listOf(ReportEntry(album, ReportKind.STATIC, fileName, uri)),
                     runId = runId,
                 )

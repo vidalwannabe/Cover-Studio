@@ -91,7 +91,6 @@ import com.vidal.coverstudio.ui.theme.prepareWindow
 import com.vidal.coverstudio.ui.theme.toast
 import com.vidal.coverstudio.util.AppPrefs
 import com.vidal.coverstudio.util.CrashLog
-import com.vidal.coverstudio.util.rememberPref
 import java.text.NumberFormat
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
@@ -863,7 +862,6 @@ class MainActivity : ComponentActivity() {
                 batchState = batchState,
                 prefs = prefs,
                 covers = covers,
-                byTags = groupByArtist,
                 onSelectAll = { selectAllVisibleAlbums() },
                 onInvertSelection = { invertAlbumSelection() },
                 onClearSelection = { clearSelection() },
@@ -896,7 +894,6 @@ class MainActivity : ComponentActivity() {
 
             AlbumCoverCard(
                 album = selectedAlbum,
-                byTags = groupByArtist,
                 covers = covers,
                 prefs = prefs,
                 taskState = taskState,

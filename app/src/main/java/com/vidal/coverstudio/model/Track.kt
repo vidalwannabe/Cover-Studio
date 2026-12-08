@@ -43,10 +43,7 @@ class Track(
         val album: String?,
         val track: Int?,
         val durationMs: Long?,
-    ) {
-        val disc get() = track?.let { it / 1000 }
-        val number get() = track?.let { it % 1000 }?.takeIf { it > 0 }
-    }
+    )
 
     @Volatile var media: Media? = null
         private set

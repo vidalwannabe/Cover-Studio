@@ -190,11 +190,9 @@ internal fun CoverReportContent(
     title: String,
     subtitle: String,
     entries: List<ReportEntry>,
-    byTags: Boolean,
     covers: CoverLoader,
     onClose: () -> Unit,
     reportKey: Any? = entries.firstOrNull()?.album?.key,
-    initialOpen: ReportKind? = null,
     /** While true the report fills in live: an hourglass badge, and no close button until it ends. */
     running: Boolean = false,
     onExpandedChanged: (Boolean) -> Unit = {},
@@ -212,7 +210,7 @@ internal fun CoverReportContent(
     // Keyed on the run/report identity so a list the user opened stays open while new albums come in,
     // while repeating a batch starting on the same album resets cleanly
     var openKind by remember(reportKey) {
-        mutableStateOf(initialOpen?.takeIf { k -> entries.any { it.kind == k } } ?: if (running) null else firstKind)
+        mutableStateOf(if (running) null else firstKind)
     }
     // A batch report fills in while it runs; when the run ends, the first list opens unless one already is
     var wasRunning by remember(reportKey) { mutableStateOf(running) }
@@ -361,7 +359,7 @@ internal fun CoverReportContent(
                             modifier = itemModifier,
                         ) {
                             Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                TrackCover(e.album.representative, byTags, covers, size = 36.dp, corner = 8.dp, coverVersion = coverVersion)
+                                TrackCover(e.album.representative, covers, size = 36.dp, corner = 8.dp, coverVersion = coverVersion)
                                 Spacer(Modifier.width(10.dp))
                                 Column(Modifier.weight(1f)) {
                                     Text(

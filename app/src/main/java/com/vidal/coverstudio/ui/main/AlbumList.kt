@@ -57,7 +57,6 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
-import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.Surface
@@ -96,8 +95,6 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -634,7 +631,6 @@ private fun RowOrAlbum(
             isMultiSelected = isMultiSelected,
             selecting = selecting,
             canSelect = canSelect,
-            groupByArtist = groupByArtist,
             renderTick = renderTick,
             coverVersion = coverVersion,
             covers = covers,
@@ -720,7 +716,7 @@ private fun ArtistRow(
             colors = groupItemColors(cardBg),
             contentPadding = PaddingValues(start = 10.dp, top = 8.dp, end = 12.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            leadingContent = { TrackCover(first, groupByArtist, covers, size = 52.dp, corner = 12.dp, coverVersion = coverVersion) },
+            leadingContent = { TrackCover(first, covers, size = 52.dp, corner = 12.dp, coverVersion = coverVersion) },
             supportingContent = {
                 Column {
                     Text(
@@ -795,7 +791,6 @@ private fun AlbumRow(
     isMultiSelected: Boolean,
     selecting: Boolean,
     canSelect: Boolean,
-    groupByArtist: Boolean,
     renderTick: Long,
     coverVersion: Long,
     covers: CoverLoader,
@@ -850,7 +845,7 @@ private fun AlbumRow(
             colors = groupItemColors(cardBg),
             contentPadding = PaddingValues(start = 10.dp, top = 8.dp, end = 12.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            leadingContent = { TrackCover(first, groupByArtist, covers, size = 52.dp, corner = 12.dp, coverVersion = coverVersion) },
+            leadingContent = { TrackCover(first, covers, size = 52.dp, corner = 12.dp, coverVersion = coverVersion) },
             supportingContent = {
                 Column {
                     Text(
@@ -1205,15 +1200,13 @@ private fun FastScrollbar(
 }
 
 @Composable
-internal fun TrackCover(t: Track, byTags: Boolean, covers: CoverLoader, size: Dp, corner: Dp, coverVersion: Long = 0L) {
+internal fun TrackCover(t: Track, covers: CoverLoader, size: Dp, corner: Dp, coverVersion: Long = 0L) {
     val colors = MaterialTheme.colorScheme
     val surfaces = LocalAppSurfaces.current
     val key = t.albumKey
     val coverId = t.coverId
     val shape = remember(corner) { RoundedCornerShape(corner) }
     val cached = remember(key, coverId, coverVersion) { covers.cached(key, coverId) }
-    @Suppress("UNUSED_EXPRESSION")
-    byTags
     val bitmap by produceState<Bitmap?>(initialValue = cached, key, coverId, t.docId, t.staticMediaId, coverVersion) {
         if (cached != null) {
             value = cached
