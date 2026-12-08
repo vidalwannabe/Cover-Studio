@@ -297,7 +297,7 @@ private fun CoverCardContent(
     val defaultStaticName = rememberPref(prefs) { AppPrefs.staticName(this) }
     val defaultStaticQual = rememberPref(prefs) { AppPrefs.staticQuality(this) }
     val defaultStaticFmt = rememberPref(prefs) { AppPrefs.staticFormat(this) }
-    // Settings > Static cover: Cover Art Archive in "Pick a cover" (more results, slower)
+    // Settings > Static cover: Cover Art Archive on or off for every static search (more results, slower)
     val caaOnPick = rememberPref(prefs) { AppPrefs.staticCaaPick(this) }
     // With the setting off, the card doesn't query Cover Art Archive at all
     val enabledStaticSources = remember(caaOnPick) {
