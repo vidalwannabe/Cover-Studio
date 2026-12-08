@@ -388,6 +388,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Header Rescan button (moved here from Settings > Library, as in TTML Studio). */
+    private fun rescanFromHeader() {
+        if (folders.isEmpty()) return
+        if (!MediaPermissions.hasAudio(this)) {
+            mediaPermissions.launch(MediaPermissions.allScanPermissions())
+            return
+        }
+        ScanJob.needsRescan = false
+        rescan()
+    }
+
     private fun rescan() {
         if (CoverDownloadManager.isBusy()) {
             toast("Wait until the cover download finishes.")
@@ -456,8 +467,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun toggleParentFilter(f: Filter) {
-        val next = if (f.key == Filter.ALL.key || library.parentFilter?.key == f.key) Filter.ALL else f
-        if (library.setParentFilter(next)) {
+        val deselect = f.key != Filter.ALL.key && library.parentFilter?.key == f.key
+        val next = if (f.key == Filter.ALL.key || deselect) Filter.ALL else f
+        // Turning a stackable parent off keeps the format chips stacked on it
+        val keepFormats = if (deselect) f.stackable else next.stackable
+        if (library.setParentFilter(next, keepFormats)) {
             listStateGen++
             selectedParentFilter = library.parentFilter
             selectedFormatFilters = library.formatFilters
@@ -765,6 +779,10 @@ class MainActivity : ComponentActivity() {
                 selectedFormats = selectedFormatFilters,
                 fadeCountsTrigger = fadeCountsTrigger,
                 nf = nf,
+                hasFolders = folders.isNotEmpty(),
+                scanning = scanning,
+                scanFound = scanState.found,
+                onRescan = { rescanFromHeader() },
                 onOpenSettings = { openSettings() },
                 onQueryChange = {
                     listStateGen++

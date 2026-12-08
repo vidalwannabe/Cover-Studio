@@ -9,10 +9,13 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -204,10 +207,18 @@ internal fun CoverReportContent(
     val ctx = LocalContext.current
     val coverVersion by CoverLoader.version.collectAsState()
 
+    // A finished report opens with its first pill already picked, so the list shows at once
+    val firstKind = REPORT_KIND_ORDER.firstOrNull { k -> entries.any { it.kind == k } }
     // Keyed on the run/report identity so a list the user opened stays open while new albums come in,
     // while repeating a batch starting on the same album resets cleanly
     var openKind by remember(reportKey) {
-        mutableStateOf(initialOpen?.takeIf { k -> entries.any { it.kind == k } })
+        mutableStateOf(initialOpen?.takeIf { k -> entries.any { it.kind == k } } ?: if (running) null else firstKind)
+    }
+    // A batch report fills in while it runs; when the run ends, the first list opens unless one already is
+    var wasRunning by remember(reportKey) { mutableStateOf(running) }
+    LaunchedEffect(reportKey, running) {
+        if (wasRunning && !running && openKind == null) openKind = firstKind
+        wasRunning = running
     }
     SideEffect { onExpandedChanged(openKind != null) }
     val errors = entries.count { it.kind == ReportKind.ERROR }
@@ -296,18 +307,24 @@ internal fun CoverReportContent(
         }
 
         val maxH = LocalConfiguration.current.screenHeightDp.dp / 2
-        AnimatedContent(
-            targetState = openKind,
-            transitionSpec = {
-                (fadeIn(tween(150, delayMillis = 40)) togetherWith fadeOut(tween(90)))
-                    .using(AppMotion.panelSizeTransform())
-            },
-            contentAlignment = Alignment.TopCenter,
-            label = "report list",
-        ) { kind ->
-            if (kind == null) {
-                Spacer(Modifier.height(12.dp))
-            } else {
+        // Same motion as TTML Studio's report: the list grows down from the pills, and switching
+        // pills crossfades the lists while the height follows
+        val shownKind = rememberLastWhile(openKind != null, openKind)
+        AnimatedVisibility(
+            visible = openKind != null,
+            enter = expandVertically(AppMotion.SpatialIntSize, expandFrom = Alignment.Top) + fadeIn(tween(150, delayMillis = 50)),
+            exit = shrinkVertically(AppMotion.SpatialIntSize, shrinkTowards = Alignment.Top) + fadeOut(tween(110)),
+        ) {
+            val activeKind = shownKind ?: return@AnimatedVisibility
+            AnimatedContent(
+                targetState = activeKind,
+                transitionSpec = {
+                    (fadeIn(tween(140, delayMillis = 70)) togetherWith fadeOut(tween(70)))
+                        .using(AppMotion.panelSizeTransform())
+                },
+                contentAlignment = Alignment.TopCenter,
+                label = "report list",
+            ) { kind ->
                 val items = remember(kind, entries) { entries.asReversed().filter { it.kind == kind } }
                 val listState = rememberLazyListState()
                 LaunchedEffect(items.firstOrNull()?.album?.key) {
@@ -322,13 +339,13 @@ internal fun CoverReportContent(
                     contentPadding = PaddingValues(bottom = 18.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    items(items, key = { it.album.key }) { e ->
+                    items(items, key = { it.album.key }, contentType = { "report entry" }) { e ->
                         val canOpen = e.fileUri != null
                         val itemModifier = if (running) {
                             Modifier.fillMaxWidth().animateItem(
-                                fadeInSpec = tween(160),
+                                fadeInSpec = motion.defaultEffectsSpec(),
                                 placementSpec = AppMotion.SpatialIntOffset,
-                                fadeOutSpec = tween(100),
+                                fadeOutSpec = tween(140),
                             )
                         } else {
                             Modifier.fillMaxWidth()
@@ -377,5 +394,11 @@ internal fun CoverReportContent(
                 }
             }
         }
+        // Closed, the pills keep a gap above the card's bottom edge; an open list runs to the edge
+        val closedGap by animateDpAsState(if (openKind == null) 12.dp else 0.dp, AppMotion.SpatialDp, label = "report closed gap")
+        Spacer(Modifier.height(closedGap))
     }
 }
+
+/** Order of the report pills; the first one present opens when a report is shown finished. */
+private val REPORT_KIND_ORDER = listOf(ReportKind.ANIMATED, ReportKind.STATIC, ReportKind.NOT_FOUND, ReportKind.SKIPPED, ReportKind.ERROR)

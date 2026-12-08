@@ -860,8 +860,9 @@ private fun AlbumRow(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    // Tight gap and pill so an album row is as tall as its artist row (72 dp)
                     FlowRow(
-                        modifier = Modifier.padding(top = 4.dp),
+                        modifier = Modifier.padding(top = 2.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
@@ -944,7 +945,7 @@ private fun CoverBadge(label: String, bg: Color, fg: Color) {
     Surface(shape = CircleShape, color = bg) {
         Text(
             label,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 13.sp, fontWeight = FontWeight.Medium),
             color = fg,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
         )

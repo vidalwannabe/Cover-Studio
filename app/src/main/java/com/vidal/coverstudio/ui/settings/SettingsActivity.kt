@@ -184,20 +184,6 @@ class SettingsActivity : ComponentActivity() {
         }
     }
 
-    private fun startLibraryScan() {
-        if (folders.isEmpty()) return
-        if (CoverDownloadManager.isBusy()) {
-            Toast.makeText(this, "Wait until the cover download finishes.", Toast.LENGTH_SHORT).show()
-            return
-        }
-        if (!MediaPermissions.hasAudio(this)) {
-            mediaPermissions.launch(MediaPermissions.allScanPermissions())
-            return
-        }
-        ScanJob.needsRescan = false
-        ScanJob.request(this)
-    }
-
     private fun requestNotificationsIfNeeded() {
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             notificationsPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -434,7 +420,6 @@ class SettingsActivity : ComponentActivity() {
 
         Header("List")
         Group {
-            item { ScanLibraryRow(it) }
             item {
                 SwitchRow(
                     "Group by artists",
@@ -443,69 +428,6 @@ class SettingsActivity : ComponentActivity() {
                     AnnotatedString("Use MediaStore to compose the home page lists by artist > album."),
                 ) { v -> groupByArtist = v; commit() }
             }
-        }
-    }
-
-    @Composable
-    private fun ScanLibraryRow(shapes: ListItemShapes) {
-        val colors = MaterialTheme.colorScheme
-        val motion = MaterialTheme.motionScheme
-        val scanState by ScanJob.state.collectAsState()
-        val scanning = scanState.running
-        val hasFolders = folders.isNotEmpty()
-        val hasTracks = remember(scanState.done?.id, scanning) { ScanJob.tracksSnapshot().isNotEmpty() }
-
-        val spinAngle = remember { Animatable(0f) }
-        LaunchedEffect(scanning) {
-            if (scanning) {
-                while (true) {
-                    spinAngle.animateTo(spinAngle.value + 360f, tween(1000, easing = LinearEasing))
-                }
-            } else {
-                val rem = spinAngle.value % 360f
-                if (rem > 0.5f) {
-                    spinAngle.animateTo(spinAngle.value + (360f - rem), motion.defaultSpatialSpec())
-                } else if (rem != 0f) {
-                    spinAngle.snapTo(0f)
-                }
-            }
-        }
-
-        val title = when {
-            scanning -> "Scanning library…"
-            hasTracks -> "Rescan library"
-            else -> "Scan library"
-        }
-        val subtitle = when {
-            !hasFolders -> "Add a music folder first to scan your library."
-            scanning && scanState.found >= 0 -> "${nf.plural(scanState.found, "song", "songs")} found so far…"
-            scanning -> "Querying MediaStore…"
-            else -> null
-        }
-        val enabled = hasFolders && !scanning
-
-        SegmentedListItem(
-            onClick = { startLibraryScan() },
-            enabled = enabled,
-            shapes = shapes,
-            colors = rowColors,
-            contentPadding = PaddingValues(start = 20.dp, top = if (subtitle == null) 16.dp else 14.dp, end = 16.dp, bottom = if (subtitle == null) 16.dp else 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            supportingContent = subtitle?.let { s -> { Text(s, style = subtitleStyle, color = colors.onSurfaceVariant) } },
-            trailingContent = {
-                Icon(
-                    painterResource(R.drawable.ic_refresh),
-                    contentDescription = null,
-                    tint = if (enabled || scanning) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.5f),
-                    modifier = Modifier.size(22.dp).graphicsLayer { rotationZ = spinAngle.value },
-                )
-            },
-        ) {
-            Text(
-                title,
-                style = titleStyle,
-                color = if (enabled || scanning) colors.onSurface else colors.onSurface.copy(alpha = 0.6f),
-            )
         }
     }
 
@@ -603,7 +525,7 @@ class SettingsActivity : ComponentActivity() {
                     "Enable Cover Art Archive on \u201CPick a cover\u201D",
                     staticCaaPick,
                     it,
-                    AnnotatedString("More results but slower loading"),
+                    AnnotatedString("More results but slower loading. It may need \u201Cretry\u201D sometimes."),
                 ) { v -> staticCaaPick = v; commit() }
             }
             item {
