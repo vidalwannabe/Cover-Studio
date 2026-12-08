@@ -33,7 +33,7 @@ object CrashLog {
     private fun exits(ctx: Context) {
         if (Build.VERSION.SDK_INT < 30) return
         val am = ctx.getSystemService(ActivityManager::class.java) ?: return
-        val prefs = ctx.getSharedPreferences("app", Context.MODE_PRIVATE)
+        val prefs = ctx.getSharedPreferences(AppPrefs.PREFS_NAME, Context.MODE_PRIVATE)
         val seen = prefs.getLong("lastExit", 0L)
         val list = am.getHistoricalProcessExitReasons(ctx.packageName, 0, 5).filter { it.timestamp > seen }
         if (list.isEmpty()) return

@@ -11,6 +11,13 @@ enum class StaticSource(val id: String, val label: String) {
     ITUNES("itunes", "iTunes"),
     DEEZER("deezer", "Deezer"),
     COVER_ART_ARCHIVE("caa", "Cover Art Archive"),
+    ;
+
+    companion object {
+        /** Sources for a static search; Cover Art Archive only when it's on in Settings (card and batch alike). */
+        fun enabled(withCoverArtArchive: Boolean): Set<StaticSource> =
+            if (withCoverArtArchive) entries.toSet() else entries.toSet() - COVER_ART_ARCHIVE
+    }
 }
 
 enum class StaticQuality(val key: String, val label: String, val maxPx: Int?) {
@@ -192,9 +199,6 @@ object StaticCoverApi {
             .sortedByDescending { it.matchScore }
     }
 
-    fun parseItunesResponse(body: String, artist: String, album: String): StaticCoverCandidate? =
-        parseItunesAll(body, artist, album).firstOrNull()
-
     /** All matching iTunes albums, best match first. */
     fun parseItunesAll(body: String, artist: String, album: String, minScore: Int = 0): List<StaticCoverCandidate> {
         val arr = JSONObject(body).optJSONArray("results") ?: return emptyList()
@@ -247,9 +251,6 @@ object StaticCoverApi {
             ?: return ItunesSearchLookup(emptyList(), null)
         return parseItunesSearchLookup(body, artist, album)
     }
-
-    internal fun parseItunesAlbumRefs(body: String, artist: String, album: String): List<ItunesAlbumRef> =
-        parseItunesSearchLookup(body, artist, album).refs
 
     internal fun parseItunesSearchLookup(body: String, artist: String, album: String): ItunesSearchLookup {
         val arr = runCatching { JSONObject(body).optJSONArray("results") }.getOrNull()
@@ -402,9 +403,6 @@ object StaticCoverApi {
         }
         return emptyList()
     }
-
-    fun parseDeezerResponse(body: String, artist: String, album: String): StaticCoverCandidate? =
-        parseDeezerAll(body, artist, album).firstOrNull()
 
     /** All matching Deezer albums, best match first. */
     fun parseDeezerAll(body: String, artist: String, album: String): List<StaticCoverCandidate> {

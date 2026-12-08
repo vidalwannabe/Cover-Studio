@@ -74,6 +74,7 @@ import com.vidal.coverstudio.cover.MusicHoardersPicker
 import com.vidal.coverstudio.model.AlbumItem
 import com.vidal.coverstudio.model.AlbumLibrary
 import com.vidal.coverstudio.model.Filter
+import com.vidal.coverstudio.model.FilterCounts
 import com.vidal.coverstudio.model.FormatChip
 import com.vidal.coverstudio.model.MusicFolder
 import com.vidal.coverstudio.model.Sort
@@ -126,6 +127,8 @@ class MainActivity : ComponentActivity() {
     private var groupByArtist by mutableStateOf(false)
     private var selectedParentFilter by mutableStateOf<Filter?>(Filter.ALL)
     private var selectedFormatFilters by mutableStateOf<List<String>>(emptyList())
+    private var missingFilter by mutableStateOf(false)
+    private var missingCount by mutableIntStateOf(0)
     private var parentCounts by mutableStateOf(IntArray(Filter.PARENTS.size))
     private var formatChips by mutableStateOf<List<FormatChip>>(emptyList())
 
@@ -204,7 +207,7 @@ class MainActivity : ComponentActivity() {
         val initialByArtist = AppPrefs.groupByArtist(prefs)
         library.setParentFilter(Filter.ALL)
         library.setSort(initialSort, initialAsc)
-        library.syncGroupByArtist(initialByArtist)
+        library.updateGroupByArtist(initialByArtist)
         currentSort = initialSort
         sortAsc = initialAsc
         groupByArtist = initialByArtist
@@ -307,8 +310,6 @@ class MainActivity : ComponentActivity() {
         recountChips()
     }
 
-    private fun visibleSourceTracks(tracks: List<Track> = allTracks): List<Track> = tracks
-
     private fun pruneSelection(tracks: List<Track>) {
         if (selectedAlbumKeys.isEmpty()) return
         val liveAlbumKeys = tracks.mapTo(HashSet()) { it.albumKey }
@@ -350,24 +351,34 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun rebuildList() {
-        tree = library.buildTree(visibleSourceTracks())
+        tree = library.buildTree(allTracks)
         searching = library.query.isNotEmpty()
         renderTick++
     }
 
     private fun recountChips() {
-        val counts = library.counts(visibleSourceTracks(), Filter.PARENTS)
+        applyCounts(library.counts(allTracks, Filter.PARENTS))
+    }
+
+    private fun applyCounts(counts: FilterCounts) {
         parentCounts = counts.parentCounts
         formatChips = counts.formatChips
+        missingCount = counts.missingCount
+    }
+
+    /** Builds the tree and chip counts off the main thread; null when the tracks changed meanwhile. */
+    private suspend fun buildTreeAndCountsForTracks(invalidate: Boolean = false): Pair<List<AlbumLibrary.GroupNode>, FilterCounts>? {
+        val snapTracks = allTracks
+        val result = withContext(Dispatchers.Default) {
+            if (invalidate) library.invalidate()
+            library.buildTreeAndCounts(snapTracks, Filter.PARENTS)
+        }
+        return result.takeIf { allTracks == snapTracks }
     }
 
     private fun finishAvailabilityIntro() {
         availabilityIntroDone = true
         prefs.edit().putBoolean(AvailabilityChecker.PREF_INTRO_DONE, true).apply()
-    }
-
-    private fun dismissAvailabilityCheck() {
-        finishAvailabilityIntro()
     }
 
     private fun startAvailabilityCheck() {
@@ -423,20 +434,18 @@ class MainActivity : ComponentActivity() {
         done.result.errors.firstOrNull()?.let { toast("Can't scan $it") }
         val snapshot = ScanJob.tracksSnapshot()
         val expectedGen = listStateGen
-        val sourceTracks = visibleSourceTracks(snapshot)
         Thread {
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DEFAULT)
             library.invalidate()
             val lead = library.leadTracks(snapshot, LEAD_ROWS)
-            val (builtTree, builtCounts) = library.buildTreeAndCounts(sourceTracks, Filter.PARENTS)
+            val (builtTree, builtCounts) = library.buildTreeAndCounts(snapshot, Filter.PARENTS)
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
                 if (expectedGen == listStateGen) {
                     allTracks = snapshot
                     pruneSelection(snapshot)
                     tree = builtTree
-                    parentCounts = builtCounts.parentCounts
-                    formatChips = builtCounts.formatChips
+                    applyCounts(builtCounts)
                     searching = library.query.isNotEmpty()
                     renderTick++
                     listResetTick++
@@ -470,6 +479,7 @@ class MainActivity : ComponentActivity() {
         listStateGen++
         selectedParentFilter = library.parentFilter
         selectedFormatFilters = library.formatFilters
+        missingFilter = library.missing
         rebuildList()
         recountChips()
         listResetTick++
@@ -488,6 +498,12 @@ class MainActivity : ComponentActivity() {
 
     private fun toggleFormatFilter(fmt: String) {
         if (library.toggleFormatFilter(fmt)) {
+            onFiltersChanged()
+        }
+    }
+
+    private fun toggleMissingFilter() {
+        if (library.setMissing(!library.missing)) {
             onFiltersChanged()
         }
     }
@@ -578,12 +594,12 @@ class MainActivity : ComponentActivity() {
                         initialized = true
                         return@collectLatest
                     }
-                    var snapTracks = visibleSourceTracks()
+                    var snapTracks = allTracks
                     var result = withContext(Dispatchers.Default) {
                         if (!library.updateQuery(q)) return@withContext null
                         library.buildTreeAndCounts(snapTracks, Filter.PARENTS)
                     } ?: return@collectLatest
-                    val latestTracks = visibleSourceTracks()
+                    val latestTracks = allTracks
                     if (latestTracks != snapTracks) {
                         snapTracks = latestTracks
                         result = withContext(Dispatchers.Default) {
@@ -591,8 +607,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     tree = result.first
-                    parentCounts = result.second.parentCounts
-                    formatChips = result.second.formatChips
+                    applyCounts(result.second)
                     searching = library.query.isNotEmpty()
                     listResetTick++
                     listState.scrollToItem(0)
@@ -616,16 +631,13 @@ class MainActivity : ComponentActivity() {
         // at most one refresh a second while a background check runs
         LaunchedEffect(Unit) {
             AnimatedAvailability.version.drop(1).conflate().collect {
-                val snapTracks = visibleSourceTracks()
                 val usesAvailability = library.parentFilter?.key in Filter.AVAILABILITY_KEYS
-                val result = withContext(Dispatchers.Default) { library.buildTreeAndCounts(snapTracks, Filter.PARENTS) }
-                if (visibleSourceTracks() == snapTracks) {
+                buildTreeAndCountsForTracks()?.let { (builtTree, counts) ->
                     if (usesAvailability) {
-                        tree = result.first
+                        tree = builtTree
                         renderTick++
                     }
-                    parentCounts = result.second.parentCounts
-                    formatChips = result.second.formatChips
+                    applyCounts(counts)
                 }
                 delay(1000)
             }
@@ -659,15 +671,9 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(scanState.refined, appliedScanDoneId) {
             if (scanState.refined <= handledRefined || appliedScanDoneId != scanState.done?.id) return@LaunchedEffect
             handledRefined = scanState.refined
-            val snapTracks = visibleSourceTracks()
-            val result = withContext(Dispatchers.Default) {
-                library.invalidate()
-                library.buildTreeAndCounts(snapTracks, Filter.PARENTS)
-            }
-            if (visibleSourceTracks() == snapTracks) {
-                tree = result.first
-                parentCounts = result.second.parentCounts
-                formatChips = result.second.formatChips
+            buildTreeAndCountsForTracks(invalidate = true)?.let { (builtTree, counts) ->
+                tree = builtTree
+                applyCounts(counts)
                 renderTick++
                 refreshSelectedAlbum()
             }
@@ -747,7 +753,7 @@ class MainActivity : ComponentActivity() {
                 onPickFolders = { pickFolders() },
                 onRequestPermission = { mediaPermissions.launch(MediaPermissions.allScanPermissions()) },
                 onStartAvailabilityCheck = { startAvailabilityCheck() },
-                onDismissCheckPrompt = { dismissAvailabilityCheck() },
+                onDismissCheckPrompt = { finishAvailabilityIntro() },
                 onBindScrollUp = { scrollUpRef = it },
             )
 
@@ -763,11 +769,12 @@ class MainActivity : ComponentActivity() {
                 selectedParent = selectedParentFilter,
                 formatChips = formatChips,
                 selectedFormats = selectedFormatFilters,
+                missing = missingFilter,
+                missingCount = missingCount,
                 fadeCountsTrigger = fadeCountsTrigger,
                 nf = nf,
                 hasFolders = folders.isNotEmpty(),
                 scanning = scanning,
-                scanFound = scanState.found,
                 onRescan = { rescanFromHeader() },
                 onOpenSettings = { openSettings() },
                 onQueryChange = {
@@ -776,6 +783,7 @@ class MainActivity : ComponentActivity() {
                 },
                 onSearchBoundsChanged = { searchBounds = it },
                 onSearchFocusChanged = { searchFocused = it },
+                canCloseSearchOnBack = selectedAlbum == null && selectedAlbumKeys.isEmpty(),
                 onPickSort = { s, asc ->
                     val nextSort = if (s == library.effectiveSort && asc != sortAsc) currentSort else s
                     if (library.setSort(nextSort, asc)) {
@@ -791,6 +799,7 @@ class MainActivity : ComponentActivity() {
                 },
                 onToggleParent = { toggleParentFilter(it) },
                 onToggleFormat = { toggleFormatFilter(it) },
+                onToggleMissing = { toggleMissingFilter() },
                 onMeasuredHeight = { headerHeightPx = it },
                 modifier = Modifier.zIndex(2f),
             )

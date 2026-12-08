@@ -34,10 +34,7 @@ class CoverDownloadService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            CoverDownloadManager.stopBatch()
-            CoverDownloadManager.cancel()
-            AvailabilityChecker.stop()
-            MusicHoardersPicker.cancel()
+            stopAllWork()
             if (isWorkActive()) notifyProgress(this, nm)
             else stopCleanly(startId)
             return START_NOT_STICKY
@@ -79,26 +76,26 @@ class CoverDownloadService : Service() {
         if (startId != null) stopSelf(startId) else stopSelf()
     }
 
+    /** Stops every task this service keeps alive: batch and single downloads, the availability check, the picker. */
+    private fun stopAllWork() {
+        CoverDownloadManager.stopBatch()
+        CoverDownloadManager.cancel()
+        AvailabilityChecker.stop()
+        MusicHoardersPicker.cancel()
+    }
+
     private fun releaseWake() {
         runCatching { wake?.release() }
         wake = null
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
-        CoverDownloadManager.stopBatch()
-        CoverDownloadManager.cancel()
-        AvailabilityChecker.stop()
-        MusicHoardersPicker.cancel()
+        stopAllWork()
         stopCleanly(startId)
     }
 
     override fun onDestroy() {
-        if (isWorkActive()) {
-            CoverDownloadManager.stopBatch()
-            CoverDownloadManager.cancel()
-            AvailabilityChecker.stop()
-            MusicHoardersPicker.cancel()
-        }
+        if (isWorkActive()) stopAllWork()
         foreground = false
         if (pendingStarts.get() == 0) started = false
         releaseWake()

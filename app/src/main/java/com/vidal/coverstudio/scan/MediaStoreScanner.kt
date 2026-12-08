@@ -3,6 +3,7 @@ package com.vidal.coverstudio.scan
 import android.content.ContentUris
 import android.content.Context
 import android.os.Environment
+import android.provider.BaseColumns
 import android.provider.MediaStore
 import com.vidal.coverstudio.model.MusicFolder
 import com.vidal.coverstudio.model.Track
@@ -36,7 +37,6 @@ class MediaStoreScanner(private val ctx: Context) {
         val dirId: String,
         val dirLower: String,
         val folderLabel: String,
-        val rootDocId: String,
         var trackCount: Int,
         var maxMtimeMs: Long,
         val repDocId: String,
@@ -58,6 +58,11 @@ class MediaStoreScanner(private val ctx: Context) {
         var animatedPriority: Int = Int.MAX_VALUE
 
         var track: Track? = null
+
+        fun coverFields() = Track.CoverFields(
+            staticCoverId, staticCoverName, staticMediaId, staticCoverWidth, staticCoverHeight,
+            animatedCoverId, animatedCoverName, animatedCoverWidth, animatedCoverHeight, animatedCoverCodec,
+        )
 
         fun resetCovers() {
             staticCoverId = null; staticCoverName = null; staticMediaId = null
@@ -155,7 +160,6 @@ class MediaStoreScanner(private val ctx: Context) {
                 animatedCoverHeight = b.animatedCoverHeight,
                 animatedCoverCodec = b.animatedCoverCodec,
             )
-            t.root = b.rootDocId
             t.setMedia(b.repMedia)
             b.track = t
             tracks += t
@@ -299,31 +303,18 @@ class MediaStoreScanner(private val ctx: Context) {
                 saveMetaCache(metaCache)
             }
         }
+        val beforeRefine = buckets.associateWith { it.coverFields() }
         assignCovers(buckets, images, videos, staticNames, animNames)
         var changed = false
         for (b in buckets) {
             val t = b.track ?: continue
-            if (t.staticCoverId != b.staticCoverId ||
-                t.staticCoverName != b.staticCoverName ||
-                t.staticMediaId != b.staticMediaId ||
-                t.staticCoverWidth != b.staticCoverWidth ||
-                t.staticCoverHeight != b.staticCoverHeight ||
-                t.animatedCoverId != b.animatedCoverId ||
-                t.animatedCoverName != b.animatedCoverName ||
-                t.animatedCoverWidth != b.animatedCoverWidth ||
-                t.animatedCoverHeight != b.animatedCoverHeight ||
-                t.animatedCoverCodec != b.animatedCoverCodec
-            ) {
-                t.staticCoverId = b.staticCoverId
-                t.staticCoverName = b.staticCoverName
-                t.staticMediaId = b.staticMediaId
-                t.staticCoverWidth = b.staticCoverWidth
-                t.staticCoverHeight = b.staticCoverHeight
-                t.animatedCoverId = b.animatedCoverId
-                t.animatedCoverName = b.animatedCoverName
-                t.animatedCoverWidth = b.animatedCoverWidth
-                t.animatedCoverHeight = b.animatedCoverHeight
-                t.animatedCoverCodec = b.animatedCoverCodec
+            val scanned = beforeRefine.getValue(b)
+            // A download, delete or folder sync changed this track after the scan: its covers are
+            // newer than what MediaStore said then, so they stay
+            if (t.coverFields() != scanned) continue
+            val refined = b.coverFields()
+            if (refined != scanned) {
+                t.applyCoverFields(refined)
                 changed = true
             }
         }
@@ -424,7 +415,6 @@ class MediaStoreScanner(private val ctx: Context) {
                     dirId = dirDocId,
                     dirLower = dirLower,
                     folderLabel = label,
-                    rootDocId = prefix.folder.docId,
                     trackCount = 1,
                     maxMtimeMs = mtimeMs,
                     repDocId = docId,
@@ -438,112 +428,98 @@ class MediaStoreScanner(private val ctx: Context) {
         onFound?.invoke(totalMatched)
     }
 
+    /** One MediaStore row named like a cover, in a folder that holds scanned albums. */
+    private class CoverHit(
+        val id: Long,
+        val name: String,
+        val modSec: Long,
+        val buckets: List<Bucket>,
+        val width: Int,
+        val height: Int,
+    )
+
+    /** Queries [collection] for files named one of [names] inside album folders; MediaStore sizes are 0 when unknown. */
     @Suppress("DEPRECATION")
+    private fun queryCoverFiles(
+        collection: android.net.Uri,
+        bucketsByDir: Map<String, List<Bucket>>,
+        names: List<String>,
+        onHit: (CoverHit) -> Unit,
+    ) {
+        val cols = arrayOf(
+            BaseColumns._ID,
+            MediaStore.MediaColumns.DATA,
+            MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.DATE_MODIFIED,
+            MediaStore.MediaColumns.WIDTH,
+            MediaStore.MediaColumns.HEIGHT,
+        )
+        val placeholders = names.joinToString(",") { "?" }
+        val sel = "LOWER(${MediaStore.MediaColumns.DISPLAY_NAME}) IN ($placeholders)"
+        val args = names.toTypedArray()
+        val cursor = try {
+            ctx.contentResolver.query(collection, cols, sel, args, null)
+        } catch (_: Exception) {
+            null
+        } ?: return
+
+        cursor.use { c ->
+            val idCol = c.getColumnIndex(BaseColumns._ID)
+            val dataCol = c.getColumnIndex(MediaStore.MediaColumns.DATA)
+            val nameCol = c.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+            val modCol = c.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+            val wCol = c.getColumnIndex(MediaStore.MediaColumns.WIDTH)
+            val hCol = c.getColumnIndex(MediaStore.MediaColumns.HEIGHT)
+
+            while (c.moveToNext()) {
+                val path = c.getString(dataCol) ?: continue
+                val slash = path.lastIndexOf('/')
+                if (slash <= 0) continue
+                val dirLower = path.substring(0, slash).lowercase(Locale.ROOT)
+                val list = bucketsByDir[dirLower] ?: continue
+                onHit(
+                    CoverHit(
+                        id = c.getLong(idCol),
+                        name = c.getString(nameCol) ?: path.substring(slash + 1),
+                        modSec = if (modCol >= 0 && !c.isNull(modCol)) c.getLong(modCol) else 0L,
+                        buckets = list,
+                        width = if (wCol >= 0 && !c.isNull(wCol)) c.getInt(wCol).coerceAtLeast(0) else 0,
+                        height = if (hCol >= 0 && !c.isNull(hCol)) c.getInt(hCol).coerceAtLeast(0) else 0,
+                    ),
+                )
+            }
+        }
+    }
+
     private fun queryCoverImages(
         bucketsByDir: Map<String, List<Bucket>>,
         names: List<String>,
         webpCache: Map<String, Boolean>,
         metaCache: Map<String, CoverMeta>,
         out: MutableList<ImageRow>,
-    ) {
-        val cols = arrayOf(
-            MediaStore.Images.Media._ID,
-            MediaStore.Images.Media.DATA,
-            MediaStore.Images.Media.DISPLAY_NAME,
-            MediaStore.Images.Media.DATE_MODIFIED,
-            MediaStore.Images.Media.WIDTH,
-            MediaStore.Images.Media.HEIGHT,
-        )
-        val placeholders = names.joinToString(",") { "?" }
-        val sel = "LOWER(${MediaStore.Images.Media.DISPLAY_NAME}) IN ($placeholders)"
-        val args = names.toTypedArray()
-        val cursor = try {
-            ctx.contentResolver.query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cols, sel, args, null)
-        } catch (_: Exception) {
-            null
-        } ?: return
-
-        cursor.use { c ->
-            val idCol = c.getColumnIndex(MediaStore.Images.Media._ID)
-            val dataCol = c.getColumnIndex(MediaStore.Images.Media.DATA)
-            val nameCol = c.getColumnIndex(MediaStore.Images.Media.DISPLAY_NAME)
-            val modCol = c.getColumnIndex(MediaStore.Images.Media.DATE_MODIFIED)
-            val wCol = c.getColumnIndex(MediaStore.Images.Media.WIDTH)
-            val hCol = c.getColumnIndex(MediaStore.Images.Media.HEIGHT)
-
-            while (c.moveToNext()) {
-                val path = c.getString(dataCol) ?: continue
-                val slash = path.lastIndexOf('/')
-                if (slash <= 0) continue
-                val dirLower = path.substring(0, slash).lowercase(Locale.ROOT)
-                val list = bucketsByDir[dirLower] ?: continue
-
-                val imgId = c.getLong(idCol)
-                val name = c.getString(nameCol) ?: path.substring(slash + 1)
-                val nameLower = name.lowercase(Locale.ROOT)
-                val modSec = if (c.isNull(modCol)) 0L else c.getLong(modCol)
-                val ck = "$imgId|$modSec"
-                val mk = "i|$ck"
-                val msW = if (wCol >= 0 && !c.isNull(wCol)) c.getInt(wCol).coerceAtLeast(0) else 0
-                val msH = if (hCol >= 0 && !c.isNull(hCol)) c.getInt(hCol).coerceAtLeast(0) else 0
-                val cachedMeta = if (msW <= 0 || msH <= 0) metaCache[mk] else null
-                val w = if (msW > 0) msW else (cachedMeta?.width ?: 0)
-                val h = if (msH > 0) msH else (cachedMeta?.height ?: 0)
-                val animated = if (nameLower.endsWith(".webp")) webpCache[ck] else false
-                out += ImageRow(imgId, name, nameLower, ck, mk, list, animated, w, h)
-            }
-        }
+    ) = queryCoverFiles(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, bucketsByDir, names) { hit ->
+        val nameLower = hit.name.lowercase(Locale.ROOT)
+        val ck = "${hit.id}|${hit.modSec}"
+        val mk = "i|$ck"
+        val cachedMeta = if (hit.width <= 0 || hit.height <= 0) metaCache[mk] else null
+        val w = if (hit.width > 0) hit.width else (cachedMeta?.width ?: 0)
+        val h = if (hit.height > 0) hit.height else (cachedMeta?.height ?: 0)
+        val animated = if (nameLower.endsWith(".webp")) webpCache[ck] else false
+        out += ImageRow(hit.id, hit.name, nameLower, ck, mk, hit.buckets, animated, w, h)
     }
 
-    @Suppress("DEPRECATION")
     private fun queryCoverVideos(
         bucketsByDir: Map<String, List<Bucket>>,
         names: List<String>,
         metaCache: Map<String, CoverMeta>,
         out: MutableList<VideoRow>,
-    ) {
-        val cols = arrayOf(
-            MediaStore.Video.Media._ID,
-            MediaStore.Video.Media.DATA,
-            MediaStore.Video.Media.DISPLAY_NAME,
-            MediaStore.Video.Media.DATE_MODIFIED,
-            MediaStore.Video.Media.WIDTH,
-            MediaStore.Video.Media.HEIGHT,
-        )
-        val placeholders = names.joinToString(",") { "?" }
-        val sel = "LOWER(${MediaStore.Video.Media.DISPLAY_NAME}) IN ($placeholders)"
-        val args = names.toTypedArray()
-        val cursor = try {
-            ctx.contentResolver.query(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, cols, sel, args, null)
-        } catch (_: Exception) {
-            null
-        } ?: return
-
-        cursor.use { c ->
-            val idCol = c.getColumnIndex(MediaStore.Video.Media._ID)
-            val dataCol = c.getColumnIndex(MediaStore.Video.Media.DATA)
-            val nameCol = c.getColumnIndex(MediaStore.Video.Media.DISPLAY_NAME)
-            val modCol = c.getColumnIndex(MediaStore.Video.Media.DATE_MODIFIED)
-            val wCol = c.getColumnIndex(MediaStore.Video.Media.WIDTH)
-            val hCol = c.getColumnIndex(MediaStore.Video.Media.HEIGHT)
-            while (c.moveToNext()) {
-                val path = c.getString(dataCol) ?: continue
-                val slash = path.lastIndexOf('/')
-                if (slash <= 0) continue
-                val dirLower = path.substring(0, slash).lowercase(Locale.ROOT)
-                val list = bucketsByDir[dirLower] ?: continue
-                val vidId = c.getLong(idCol)
-                val name = c.getString(nameCol) ?: path.substring(slash + 1)
-                val modSec = if (modCol >= 0 && !c.isNull(modCol)) c.getLong(modCol) else 0L
-                val mk = "v|$vidId|$modSec"
-                val cachedMeta = metaCache[mk]
-                val msW = if (wCol >= 0 && !c.isNull(wCol)) c.getInt(wCol).coerceAtLeast(0) else 0
-                val msH = if (hCol >= 0 && !c.isNull(hCol)) c.getInt(hCol).coerceAtLeast(0) else 0
-                val w = if (msW > 0) msW else (cachedMeta?.width ?: 0)
-                val h = if (msH > 0) msH else (cachedMeta?.height ?: 0)
-                out += VideoRow(vidId, name, name.lowercase(Locale.ROOT), mk, list, w, h, cachedMeta?.codec)
-            }
-        }
+    ) = queryCoverFiles(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, bucketsByDir, names) { hit ->
+        val mk = "v|${hit.id}|${hit.modSec}"
+        // The codec only lives in the cache, so it's read even when MediaStore knows the size
+        val cachedMeta = metaCache[mk]
+        val w = if (hit.width > 0) hit.width else (cachedMeta?.width ?: 0)
+        val h = if (hit.height > 0) hit.height else (cachedMeta?.height ?: 0)
+        out += VideoRow(hit.id, hit.name, hit.name.lowercase(Locale.ROOT), mk, hit.buckets, w, h, cachedMeta?.codec)
     }
 
     private fun checkImageAnimWebp(imageId: Long): Boolean {

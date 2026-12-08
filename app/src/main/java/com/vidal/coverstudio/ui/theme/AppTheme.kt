@@ -43,6 +43,7 @@ import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.vidal.coverstudio.util.AppPrefs
 import java.text.NumberFormat
 
 data class Appearance(val theme: String, val dynamic: Boolean, val black: Boolean) {
@@ -50,7 +51,7 @@ data class Appearance(val theme: String, val dynamic: Boolean, val black: Boolea
         const val THEME = "theme"
 
         fun load(ctx: Context): Appearance {
-            val p = ctx.getSharedPreferences("app", Context.MODE_PRIVATE)
+            val p = ctx.getSharedPreferences(AppPrefs.PREFS_NAME, Context.MODE_PRIVATE)
             return Appearance(p.getString(THEME, "system") ?: "system", p.getBoolean("dynamic", false), p.getBoolean("black", false))
         }
     }

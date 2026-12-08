@@ -39,7 +39,6 @@ object AvailabilityChecker {
     /** Set once the user starts or dismisses the check card from the home screen or runs a check. */
     const val PREF_INTRO_DONE = AppPrefs.ANIM_INTRO_DONE
 
-    private const val REQUEST_INTERVAL_MS = 334L
     private const val MAX_FAILS_IN_A_ROW = 5
 
     sealed class StartResult {
@@ -90,7 +89,7 @@ object AvailabilityChecker {
             var stopReason: String? = null
             var done = 0
             try {
-                val pace = Net.pacer(REQUEST_INTERVAL_MS)
+                val pace = Net.pacer(ArtworkM8tecApi.REQUEST_INTERVAL_MS)
                 var failsInARow = 0
                 for (album in targets) {
                     if (flag.get()) break

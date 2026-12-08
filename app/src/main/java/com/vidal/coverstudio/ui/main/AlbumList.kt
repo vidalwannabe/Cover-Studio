@@ -629,7 +629,6 @@ private fun RowOrAlbum(
             topGap = topGap,
             isSelected = isMultiSelected || isCardOpen,
             isMultiSelected = isMultiSelected,
-            selecting = selecting,
             canSelect = canSelect,
             renderTick = renderTick,
             coverVersion = coverVersion,
@@ -789,7 +788,6 @@ private fun AlbumRow(
     topGap: Dp,
     isSelected: Boolean,
     isMultiSelected: Boolean,
-    selecting: Boolean,
     canSelect: Boolean,
     renderTick: Long,
     coverVersion: Long,
@@ -911,16 +909,10 @@ private fun AlbumRow(
                         painterResource(R.drawable.ic_check),
                         contentDescription = "Selected",
                         tint = surfaces.onSelection,
-                        modifier = Modifier.size(22.dp),
-                    )
-                } else {
-                    Icon(
-                        painterResource(R.drawable.ic_chevron_right),
-                        contentDescription = if (selecting) "Select album" else "Open cover options",
-                        tint = subColor,
                         modifier = Modifier.size(20.dp),
                     )
                 }
+                // No arrow otherwise: tapping an album opens its card, it doesn't expand anything
             },
             modifier = Modifier.heightIn(min = 72.dp),
         ) {

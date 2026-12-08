@@ -24,8 +24,6 @@ class Track(
     @Volatile var animatedCoverHeight: Int = 0,
     @Volatile var animatedCoverCodec: String? = null,
 ) {
-    var root: String = ""
-
     val coverId: String? get() = staticCoverId
     val hasStaticCover: Boolean get() = staticCoverId != null
     val hasAnimatedCover: Boolean get() = animatedCoverId != null
@@ -34,6 +32,54 @@ class Track(
     val animatedCoverFormat: String? get() = normalizeFormat(animatedCoverName)
 
     val base get() = name.substringBeforeLast('.')
+
+    /** Every cover field of a track, to compare or copy them at once. */
+    data class CoverFields(
+        val staticCoverId: String?,
+        val staticCoverName: String?,
+        val staticMediaId: Long?,
+        val staticCoverWidth: Int,
+        val staticCoverHeight: Int,
+        val animatedCoverId: String?,
+        val animatedCoverName: String?,
+        val animatedCoverWidth: Int,
+        val animatedCoverHeight: Int,
+        val animatedCoverCodec: String?,
+    )
+
+    fun coverFields() = CoverFields(
+        staticCoverId, staticCoverName, staticMediaId, staticCoverWidth, staticCoverHeight,
+        animatedCoverId, animatedCoverName, animatedCoverWidth, animatedCoverHeight, animatedCoverCodec,
+    )
+
+    fun applyCoverFields(f: CoverFields) {
+        staticCoverId = f.staticCoverId
+        staticCoverName = f.staticCoverName
+        staticMediaId = f.staticMediaId
+        staticCoverWidth = f.staticCoverWidth
+        staticCoverHeight = f.staticCoverHeight
+        animatedCoverId = f.animatedCoverId
+        animatedCoverName = f.animatedCoverName
+        animatedCoverWidth = f.animatedCoverWidth
+        animatedCoverHeight = f.animatedCoverHeight
+        animatedCoverCodec = f.animatedCoverCodec
+    }
+
+    fun clearStaticCover() {
+        staticCoverId = null
+        staticCoverName = null
+        staticMediaId = null
+        staticCoverWidth = 0
+        staticCoverHeight = 0
+    }
+
+    fun clearAnimatedCover() {
+        animatedCoverId = null
+        animatedCoverName = null
+        animatedCoverWidth = 0
+        animatedCoverHeight = 0
+        animatedCoverCodec = null
+    }
 
     data class Media(
         val id: Long,

@@ -58,22 +58,6 @@ object SafeWrite {
         if (it.moveToFirst()) it.getLong(0) else -1
     } ?: -1
 
-    fun write(resolver: ContentResolver, tree: Uri, dirId: String, name: String, data: ByteArray, existingId: String? = null): String {
-        return writeStream(
-            resolver = resolver,
-            tree = tree,
-            dirId = dirId,
-            name = name,
-            existingId = existingId,
-            writer = { out -> out.write(data) },
-            verify = { part ->
-                val size = sizeOf(resolver, part)
-                if (size != data.size.toLong()) error("$name.part has $size bytes, expected ${data.size}")
-                true
-            },
-        )
-    }
-
     fun writeStream(
         resolver: ContentResolver,
         tree: Uri,

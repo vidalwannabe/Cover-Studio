@@ -78,11 +78,14 @@ internal fun FilterChipRows(
     selectedParent: Filter?,
     formatChips: List<FormatChip>,
     selectedFormats: List<String>,
+    missing: Boolean,
+    missingCount: Int,
     searching: Boolean,
     fadeCountsTrigger: Int,
     nf: NumberFormat,
     onToggleParent: (Filter) -> Unit,
     onToggleFormat: (String) -> Unit,
+    onToggleMissing: () -> Unit,
 ) {
     val countFade = remember { Animatable(1f) }
     val effects = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
@@ -98,8 +101,14 @@ internal fun FilterChipRows(
 
     val chosen = remember(selectedFormats) { selectedFormats.toSet() }
     val showBottom = chosen.isNotEmpty()
-    // Keeps the last pill in the bottom row while the row itself shrinks away
-    val shownChosen = rememberLastWhile(showBottom, chosen)
+    // Missing: second-row child of the picked parent that has one (Animated, Static, Both)
+    val showMissing = selectedParent?.missingTest != null && (missingCount > 0 || missing)
+    val shownMissing = rememberLastWhile(showMissing, missing)
+    val shownMissingCount = rememberLastWhile(showMissing, missingCount)
+    val bottomVisible = showBottom || showMissing
+    // Keeps the last pill in the bottom row only while the row itself shrinks away; while Missing
+    // keeps the row open, a deselected pill leaves on its own and goes back to the top row
+    val shownChosen = rememberLastWhile(bottomVisible, chosen)
 
     fun parentVisible(i: Int, f: Filter) =
         parentCounts.getOrElse(i) { 0 } > 0 || selectedParent?.key == f.key
@@ -110,7 +119,7 @@ internal fun FilterChipRows(
     val bottomScroll = rememberScrollState()
 
     val topBottomPad by animateDpAsState(
-        if (showBottom) 8.dp else 11.dp,
+        if (bottomVisible) 8.dp else 11.dp,
         AppMotion.SpatialDp,
         label = "chip top bottom pad",
     )
@@ -181,7 +190,7 @@ internal fun FilterChipRows(
                 }
             }
             AnimatedVisibility(
-                visible = showBottom,
+                visible = bottomVisible,
                 enter = expandVertically(AppMotion.ChipRowSpec, expandFrom = Alignment.Top) + fadeIn(tween(120)),
                 exit = shrinkVertically(AppMotion.ChipRowSpec, shrinkTowards = Alignment.Top) + fadeOut(tween(90)),
             ) {
@@ -193,6 +202,17 @@ internal fun FilterChipRows(
                         .padding(start = 16.dp, end = 8.dp, bottom = 11.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    AnimatedVisibility(visible = showMissing, enter = chipEnter, exit = chipExit) {
+                        ChipItem(
+                            label = "Missing",
+                            count = shownMissingCount,
+                            selected = shownMissing,
+                            countAlpha = { countFade.value },
+                            nf = nf,
+                            onClick = onToggleMissing,
+                            modifier = Modifier.padding(end = 8.dp),
+                        )
+                    }
                     // Same order as the top row, so a chip lands where the eye expects it
                     for (fmt in formatChips) {
                         key("bottom:${fmt.key}") {

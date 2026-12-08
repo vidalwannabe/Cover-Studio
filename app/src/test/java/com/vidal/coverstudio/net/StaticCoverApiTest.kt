@@ -21,7 +21,7 @@ class StaticCoverApiTest {
         val itunesJson = """
             {"resultCount":1,"results":[{"wrapperType":"collection","artistName":"LINKIN PARK","collectionName":"LIVING THINGS","artworkUrl100":"https://is1-ssl.mzstatic.com/image/thumb/x/100x100bb.jpg"}]}
         """.trimIndent()
-        val itunes = StaticCoverApi.parseItunesResponse(itunesJson, "Linkin Park", "Living Things")
+        val itunes = StaticCoverApi.parseItunesAll(itunesJson, "Linkin Park", "Living Things").firstOrNull()
         assertNotNull(itunes)
         assertEquals("https://is1-ssl.mzstatic.com/image/thumb/x/3000x3000bb.jpg", itunes!!.urlFor(StaticQuality.ORIGINAL))
         assertEquals("https://is1-ssl.mzstatic.com/image/thumb/x/1000x1000bb.jpg", itunes.urlFor(StaticQuality.Q1000))
@@ -29,7 +29,7 @@ class StaticCoverApiTest {
         val deezerJson = """
             {"data":[{"id":3666371,"title":"LIVING THINGS","md5_image":"0ce480e7723712dee352c68fdfef2599","cover_xl":"https://cdn-images.dzcdn.net/images/cover/0ce480e7723712dee352c68fdfef2599/1000x1000-000000-80-0-0.jpg","artist":{"name":"Linkin Park"}}]}
         """.trimIndent()
-        val deezer = StaticCoverApi.parseDeezerResponse(deezerJson, "Linkin Park", "Living Things")
+        val deezer = StaticCoverApi.parseDeezerAll(deezerJson, "Linkin Park", "Living Things").firstOrNull()
         assertNotNull(deezer)
         assertEquals("https://cdn-images.dzcdn.net/images/cover/0ce480e7723712dee352c68fdfef2599/1400x1400-000000-80-0-0.jpg", deezer!!.urlFor(StaticQuality.ORIGINAL))
 
@@ -89,7 +89,7 @@ class StaticCoverApiTest {
         """.trimIndent()
         val all = StaticCoverApi.parseItunesAll(itunesJson, "Linkin Park", "Living Things")
         assertEquals(2, all.size)
-        assertEquals(all.first(), StaticCoverApi.parseItunesResponse(itunesJson, "Linkin Park", "Living Things"))
+        assertEquals(all.first(), StaticCoverApi.parseItunesAll(itunesJson, "Linkin Park", "Living Things").firstOrNull())
         assertEquals(true, all[0].matchScore >= all[1].matchScore)
     }
 
@@ -98,7 +98,7 @@ class StaticCoverApiTest {
         val json = """
             {"resultCount":1,"results":[{"wrapperType":"collection","artistName":"PARTYNEXTDOOR & Drake","collectionName":"${'$'}ome ${'$'}exy ${'$'}ongs 4 U","artworkUrl100":"https://is1-ssl.mzstatic.com/image/thumb/x/100x100bb.jpg"}]}
         """.trimIndent()
-        val cand = StaticCoverApi.parseItunesResponse(json, "PARTYNEXTDOOR", "\$ome \$exy \$ongs 4 U")
+        val cand = StaticCoverApi.parseItunesAll(json, "PARTYNEXTDOOR", "\$ome \$exy \$ongs 4 U").firstOrNull()
         assertNotNull(cand)
         assertEquals("PARTYNEXTDOOR & Drake", cand!!.artist)
         assertEquals("\$ome \$exy \$ongs 4 U", cand.title)
@@ -128,7 +128,7 @@ class StaticCoverApiTest {
               {"wrapperType":"collection","collectionId":1440906504,"artistId":111051,"artistName":"Eminem","collectionName":"The Marshall Mathers LP","collectionViewUrl":"https://music.apple.com/us/album/the-marshall-mathers-lp/1440906504?uo=4","collectionExplicitness":"cleaned"}
             ]}
         """.trimIndent()
-        val refs = StaticCoverApi.parseItunesAlbumRefs(searchJson, "Eminem", "The Marshall Mathers LP2")
+        val refs = StaticCoverApi.parseItunesSearchLookup(searchJson, "Eminem", "The Marshall Mathers LP2").refs
         assertEquals(1, refs.size)
         assertEquals(1440862900L, refs[0].collectionId)
         assertEquals(111051L, refs[0].artistId)

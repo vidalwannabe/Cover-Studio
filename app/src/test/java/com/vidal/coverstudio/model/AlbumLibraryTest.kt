@@ -52,13 +52,14 @@ class AlbumLibraryTest {
             assertEquals("Album Four", tree[2].row.tracks.first().albumName)
             assertEquals("Album One", tree[3].row.tracks.first().albumName)
 
-            // Filter.PARENTS order: ALL, ANIMATED_AVAILABLE, ANIMATED, STATIC, ANIMATED_UNAVAILABLE
-            assertEquals(5, counts.parentCounts.size)
+            // Filter.PARENTS order: ALL, ANIMATED_AVAILABLE, ANIMATED, STATIC, BOTH, ANIMATED_UNAVAILABLE
+            assertEquals(6, counts.parentCounts.size)
             assertEquals(4, counts.parentCounts[0]) // All = 4
             assertEquals(1, counts.parentCounts[1]) // Available = 1 (staticAvail)
             assertEquals(2, counts.parentCounts[2]) // Animated = 2 (both, animOnly)
             assertEquals(2, counts.parentCounts[3]) // Static = 2 (both, staticAvail)
-            assertEquals(0, counts.parentCounts[4]) // Animated unavailable = 0
+            assertEquals(1, counts.parentCounts[4]) // Both = 1 (both)
+            assertEquals(0, counts.parentCounts[5]) // Animated unavailable = 0
             assertEquals(listOf("mp4", "webp", "jpg", "png"), counts.formatChips.map { it.key })
 
             lib.setSort(Sort.ALBUM, asc = true)
@@ -200,7 +201,7 @@ class AlbumLibraryTest {
             counts = lib.counts(tracks)
             assertEquals(1, counts.parentCounts[2]) // Animated with JPG: Both Mp4 Jpg
             assertEquals(2, counts.parentCounts[3]) // Static with JPG
-            assertEquals(0, counts.parentCounts[4]) // Animated unavailable with JPG
+            assertEquals(0, counts.parentCounts[5]) // Animated unavailable with JPG
 
             // Switching to another stackable parent keeps the format chips
             assertTrue(lib.setParentFilter(Filter.ANIMATED))
@@ -290,5 +291,56 @@ class AlbumLibraryTest {
             listOf("Beta", "Gamma", "Alpha"),
             AlbumLibrary.allAlbumsSorted(all, Sort.ALBUM, ascending = true, groupByArtist = true).map { it.albumName },
         )
+    }
+
+    @Test
+    fun missingChipInvertsAnimatedStaticAndBoth() {
+        val uri = TestUri("content://test/tree")
+        val both = Track(
+            uri, "d1", "t1", "01.flac", "Artist A  ·  Album One",
+            staticCoverId = "c1", staticCoverName = "cover.jpg",
+            animatedCoverId = "a1", animatedCoverName = "cover.mp4",
+        )
+        val animOnly = Track(
+            uri, "d2", "t2", "01.flac", "Artist B  ·  Album Two",
+            animatedCoverId = "a2", animatedCoverName = "cover.mp4",
+        )
+        val staticOnly = Track(
+            uri, "d3", "t3", "01.flac", "Artist C  ·  Album Three",
+            staticCoverId = "c3", staticCoverName = "cover.jpg",
+        )
+        val noCover = Track(uri, "d4", "t4", "01.flac", "Artist D  ·  Album Four")
+        val tracks = listOf(both, animOnly, staticOnly, noCover)
+
+        val lib = AlbumLibrary()
+        lib.setSort(Sort.ALBUM, asc = true)
+        fun shown() = AlbumLibrary.visibleAlbums(lib.buildTree(tracks)).map { it.albumName }
+
+        // All has no Missing chip
+        assertFalse(lib.setMissing(true))
+
+        assertTrue(lib.setParentFilter(Filter.BOTH))
+        assertEquals(listOf("Album One"), shown())
+        assertEquals(1, lib.counts(tracks).missingCount)
+        // Both + Missing: albums with no cover at all
+        assertTrue(lib.setMissing(true))
+        assertEquals(listOf("Album Four"), shown())
+
+        // A new parent starts without Missing
+        assertTrue(lib.setParentFilter(Filter.STATIC))
+        assertFalse(lib.missing)
+        assertEquals(2, lib.counts(tracks).missingCount)
+        assertTrue(lib.setMissing(true))
+        assertEquals(listOf("Album Four", "Album Two"), shown())
+
+        // Format chips stay and stack on Missing: no static cover, but an MP4
+        assertTrue(lib.toggleFormatFilter("mp4"))
+        assertTrue(lib.missing)
+        assertEquals(listOf("Album Two"), shown())
+        assertEquals(1, lib.counts(tracks).missingCount)
+
+        assertTrue(lib.setParentFilter(Filter.ANIMATED, keepFormats = false))
+        assertTrue(lib.setMissing(true))
+        assertEquals(listOf("Album Four", "Album Three"), shown())
     }
 }
