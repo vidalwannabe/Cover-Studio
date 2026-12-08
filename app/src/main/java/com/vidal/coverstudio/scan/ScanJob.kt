@@ -6,6 +6,7 @@ import android.os.Looper
 import android.os.SystemClock
 import com.vidal.coverstudio.model.MusicFolder
 import com.vidal.coverstudio.model.Track
+import com.vidal.coverstudio.util.AppPrefs
 import com.vidal.coverstudio.util.CrashLog
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -52,7 +53,7 @@ object ScanJob {
             return
         }
         val app = ctx.applicationContext
-        val folders = MusicFolder.load(app.getSharedPreferences("app", Context.MODE_PRIVATE))
+        val folders = MusicFolder.load(app.getSharedPreferences(AppPrefs.PREFS_NAME, Context.MODE_PRIVATE))
         if (!MediaPermissions.hasAudio(app)) {
             synchronized(tracks) { tracks.clear() }
             folderCounts.clear()

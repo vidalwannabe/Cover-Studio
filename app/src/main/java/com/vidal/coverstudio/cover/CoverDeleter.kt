@@ -204,11 +204,7 @@ object CoverDeleter {
                 if (t.tree == tree && t.dirId == dirId) {
                     if (staticEntry == null) {
                         if (t.staticCoverId != null || t.staticCoverName != null || t.staticCoverWidth != 0 || t.staticCoverHeight != 0) {
-                            t.staticCoverId = null
-                            t.staticCoverName = null
-                            t.staticMediaId = null
-                            t.staticCoverWidth = 0
-                            t.staticCoverHeight = 0
+                            t.clearStaticCover()
                             changed = true
                         }
                     } else {
@@ -217,6 +213,9 @@ object CoverDeleter {
                         if (ptrChanged) {
                             t.staticCoverId = staticEntry.id
                             t.staticCoverName = staticEntry.name
+                            // The media id belonged to the old file; the thumbnail loader would
+                            // otherwise show the old (maybe deleted) image first
+                            t.staticMediaId = null
                             t.staticCoverWidth = sm?.width ?: 0
                             t.staticCoverHeight = sm?.height ?: 0
                             changed = true
@@ -231,11 +230,7 @@ object CoverDeleter {
 
                     if (animEntry == null) {
                         if (t.animatedCoverId != null || t.animatedCoverName != null || t.animatedCoverWidth != 0 || t.animatedCoverHeight != 0 || t.animatedCoverCodec != null) {
-                            t.animatedCoverId = null
-                            t.animatedCoverName = null
-                            t.animatedCoverWidth = 0
-                            t.animatedCoverHeight = 0
-                            t.animatedCoverCodec = null
+                            t.clearAnimatedCover()
                             changed = true
                         }
                     } else {

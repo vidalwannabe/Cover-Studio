@@ -166,7 +166,6 @@ internal fun BatchDownloadDock(
     val defStaticName = rememberPref(prefs) { AppPrefs.staticName(this) }
     val defStaticQuality = rememberPref(prefs) { AppPrefs.staticQuality(this) }
     val defStaticFormat = rememberPref(prefs) { AppPrefs.staticFormat(this) }
-    val enabledStaticSources = remember { StaticSource.entries.toSet() }
     // Settings > Static cover: Cover Art Archive on or off for every static search (more results, slower)
     val caaOnPick = rememberPref(prefs) { AppPrefs.staticCaaPick(this) }
 
@@ -206,8 +205,7 @@ internal fun BatchDownloadDock(
             CoverDownloadManager.startBatchStatic(
                 ctx = ctx,
                 albums = targets,
-                // Same sources as the album card: Cover Art Archive only when it's on in Settings
-                enabledSources = if (caaOnPick) enabledStaticSources else enabledStaticSources - StaticSource.COVER_ART_ARCHIVE,
+                enabledSources = StaticSource.enabled(caaOnPick),
                 quality = staticQuality,
                 format = staticFormat,
                 covers = covers,

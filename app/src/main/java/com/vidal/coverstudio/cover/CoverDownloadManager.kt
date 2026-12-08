@@ -413,6 +413,8 @@ object CoverDownloadManager {
         covers: CoverLoader,
         onAlbumUpdated: () -> Unit,
     ) {
+        // Same request pace as the availability check, so long batches don't hit the rate limit
+        val pace = Net.pacer(ArtworkM8tecApi.REQUEST_INTERVAL_MS)
         runBatch(
             ctx = ctx,
             albums = albums,
@@ -425,7 +427,7 @@ object CoverDownloadManager {
             val lookup = if (AnimatedAvailability.isMissing(album)) {
                 ArtworkM8tecApi.Lookup.NotFound
             } else {
-                ArtworkM8tecApi.lookup(album.artistName, album.albumName) { flag.get() }
+                ArtworkM8tecApi.lookup(album.artistName, album.albumName, isCancelled = { flag.get() }, pace = pace)
             }
             if (flag.get()) return@runBatch false
             if (lookup == ArtworkM8tecApi.Lookup.NotFound) AnimatedAvailability.markMissing(album)
@@ -922,26 +924,14 @@ object CoverDownloadManager {
                         t.animatedCoverWidth = meta.width
                         t.animatedCoverHeight = meta.height
                         t.animatedCoverCodec = meta.codec
-                        if (isWebp && t.staticCoverName.equals(fileName, true)) {
-                            t.staticCoverId = null
-                            t.staticCoverName = null
-                            t.staticMediaId = null
-                            t.staticCoverWidth = 0
-                            t.staticCoverHeight = 0
-                        }
+                        if (isWebp && t.staticCoverName.equals(fileName, true)) t.clearStaticCover()
                     } else {
                         t.staticCoverId = newId
                         t.staticCoverName = fileName
                         t.staticMediaId = null
                         t.staticCoverWidth = meta.width
                         t.staticCoverHeight = meta.height
-                        if (isWebp && t.animatedCoverName.equals(fileName, true)) {
-                            t.animatedCoverId = null
-                            t.animatedCoverName = null
-                            t.animatedCoverWidth = 0
-                            t.animatedCoverHeight = 0
-                            t.animatedCoverCodec = null
-                        }
+                        if (isWebp && t.animatedCoverName.equals(fileName, true)) t.clearAnimatedCover()
                     }
                 }
             }

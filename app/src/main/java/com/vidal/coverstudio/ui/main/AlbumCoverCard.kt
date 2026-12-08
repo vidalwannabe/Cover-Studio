@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -140,12 +141,18 @@ private enum class CoverMode { ANIMATED, STATIC }
 private enum class CardPhase { OPTIONS, PICK, PROGRESS, DELETE }
 
 internal object SessionCoverLookupCache {
-    val animated = ConcurrentHashMap<String, AnimatedArtworkResult?>()
+    val animated = ConcurrentHashMap<String, AnimatedArtworkResult>()
     val animatedAttempted = ConcurrentHashMap.newKeySet<String>()
     val staticResults = ConcurrentHashMap<String, List<StaticCoverCandidate>>()
     val staticAttempted = ConcurrentHashMap.newKeySet<String>()
 
     fun animatedKey(album: AlbumItem) = "${album.artistName}|${album.albumName}"
+
+    /** Forgets animated lookups, so the card searches again after the availability cache is erased. */
+    fun clearAnimated() {
+        animated.clear()
+        animatedAttempted.clear()
+    }
 }
 
 /**
@@ -267,7 +274,9 @@ private fun CoverCardContent(
     var mode by remember(album.key) { mutableStateOf(if (noAnimated) CoverMode.STATIC else CoverMode.ANIMATED) }
     // Set once the user picks a tab, so the lookup result doesn't switch it under them
     var modePicked by remember(album.key) { mutableStateOf(false) }
-    var lookupGen by remember(album.key) { mutableIntStateOf(0) }
+    // Retry counters, one per tab, so Retry only reruns the search that failed
+    var animLookupGen by remember(album.key) { mutableIntStateOf(0) }
+    var staticLookupGen by remember(album.key) { mutableIntStateOf(0) }
 
     LaunchedEffect(album.key) {
         val changed = withContext(Dispatchers.IO) {
@@ -287,9 +296,7 @@ private fun CoverCardContent(
     // Settings > Static cover: Cover Art Archive on or off for every static search (more results, slower)
     val caaOnPick = rememberPref(prefs) { AppPrefs.staticCaaPick(this) }
     // With the setting off, the card doesn't query Cover Art Archive at all
-    val enabledStaticSources = remember(caaOnPick) {
-        if (caaOnPick) StaticSource.entries.toSet() else StaticSource.entries.toSet() - StaticSource.COVER_ART_ARCHIVE
-    }
+    val enabledStaticSources = remember(caaOnPick) { StaticSource.enabled(caaOnPick) }
     var picking by remember(album.key) { mutableStateOf(false) }
     var prefsOpen by remember(album.key) { mutableStateOf(false) }
     DisposableEffect(album.key) { onDispose { StaticPrefetch.clear() } }
@@ -332,9 +339,9 @@ private fun CoverCardContent(
     var selectedStaticQuality by remember(album.key, defaultStaticQual) { mutableStateOf(defaultStaticQual) }
     var selectedStaticFormat by remember(album.key, defaultStaticFmt) { mutableStateOf(defaultStaticFmt) }
 
-    LaunchedEffect(album.key, lookupGen, noAnimated) {
+    LaunchedEffect(album.key, animLookupGen, noAnimated) {
         CoverDownloadManager.clearOutcome()
-        if (!noAnimated && (lookupGen > 0 || cacheKey !in SessionCoverLookupCache.animatedAttempted)) {
+        if (!noAnimated && (animLookupGen > 0 || cacheKey !in SessionCoverLookupCache.animatedAttempted)) {
             animLoading = true
             val lookup = withContext(Dispatchers.IO) {
                 ArtworkM8tecApi.lookup(album.artistName, album.albumName)
@@ -364,8 +371,8 @@ private fun CoverCardContent(
         }
     }
 
-    LaunchedEffect(album.key, staticCacheKey, lookupGen) {
-        if (lookupGen > 0 || staticCacheKey !in SessionCoverLookupCache.staticAttempted) {
+    LaunchedEffect(album.key, staticCacheKey, staticLookupGen) {
+        if (staticLookupGen > 0 || staticCacheKey !in SessionCoverLookupCache.staticAttempted) {
             staticLoading = true
             val searchResult = withContext(Dispatchers.IO) {
                 StaticCoverApi.searchAllCandidatesWithStatus(album.artistName, album.albumName, enabledStaticSources, caaReleases = caaOnPick)
@@ -456,22 +463,6 @@ private fun CoverCardContent(
             onClose = { CoverDownloadManager.clearOutcome() },
             reportKey = taskState.runId,
         )
-        // Albums that already have covers get a card above with a button for each current one
-        val staticTrack = album.tracks.firstOrNull { it.staticCoverId != null }
-        val animatedTrack = album.tracks.firstOrNull { it.animatedCoverId != null }
-        val showCurrentCard = phase == CardPhase.OPTIONS && reportHere == null && (staticTrack != null || animatedTrack != null)
-        val shownStaticTrack = rememberLastWhile(showCurrentCard, staticTrack)
-        val shownAnimatedTrack = rememberLastWhile(showCurrentCard, animatedTrack)
-        AnimatedVisibility(
-            visible = showCurrentCard,
-            enter = AppMotion.expandVertical(Alignment.Bottom),
-            exit = AppMotion.shrinkVertical(Alignment.Bottom),
-        ) {
-            Column(Modifier.fillMaxWidth()) {
-                CurrentCoversCard(staticTrack = shownStaticTrack, animatedTrack = shownAnimatedTrack)
-                Spacer(Modifier.height(10.dp))
-            }
-        }
         FloatingTogglePill(
             visible = phase == CardPhase.OPTIONS,
             expanded = prefsOpen,
@@ -632,7 +623,7 @@ private fun CoverCardContent(
                                             AnimatedQualityPref.pickVariant(newList, defaultAnimQual)
                                         }
                                     },
-                                    onRetry = { lookupGen++ },
+                                    onRetry = { animLookupGen++ },
                                 )
                                 CoverMode.STATIC -> StaticPreferencesSection(
                                     showPickers = shownPrefsOpen,
@@ -646,12 +637,12 @@ private fun CoverCardContent(
                                     onSelectCandidate = { selectedStaticCandidate = it },
                                     onSelectQuality = { selectedStaticQuality = it },
                                     onSelectFormat = { selectedStaticFormat = it },
-                                    onRetry = { lookupGen++ },
+                                    onRetry = { staticLookupGen++ },
                                 )
                             }
                         }
 
-                        // 2-option selector: always visible above the Download/Delete row
+                        // 2-option selector: always visible above the Download/Browse row
                         SegmentedTwoOptionBar(
                             firstSelected = mode == CoverMode.ANIMATED,
                             onSelectFirst = { if (!isDownloadingThis) { mode = CoverMode.ANIMATED; modePicked = true } },
@@ -681,7 +672,7 @@ private fun CoverCardContent(
                             effectiveStaticCandidate != null
                         }
 
-                        // Shared Action Row: Download/Replace + icon-only Browse + Delete (or full-width manual pick when unavailable)
+                        // Shared Action Row: Download/Replace + icon-only Browse (or full-width manual pick when unavailable)
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             if (manualOnlyAnimated) {
                                 Button(
@@ -742,19 +733,6 @@ private fun CoverCardContent(
                                     }
                                 }
                             }
-                            AnimatedVisibility(
-                                visible = canDelete,
-                                enter = expandHorizontally(AppMotion.SpatialIntSize, expandFrom = Alignment.Start, clip = true) + fadeIn(tween(140)),
-                                exit = shrinkHorizontally(AppMotion.SpatialIntSize, shrinkTowards = Alignment.Start, clip = true) + fadeOut(tween(90)),
-                            ) {
-                                Row {
-                                    Spacer(Modifier.width(8.dp))
-                                    DeleteCoversButton(
-                                        enabled = !isDownloadingThis && !coverFiles.isNullOrEmpty(),
-                                        onClick = { deleting = true },
-                                    )
-                                }
-                            }
                         }
 
                         // Cancelled downloads leave a short note; finished ones show the report instead
@@ -783,6 +761,30 @@ private fun CoverCardContent(
                         }
                     }
                 }
+            }
+        }
+        // Albums with covers get a card below with a button for each current one and Delete
+        val staticTrack = album.tracks.firstOrNull { it.staticCoverId != null }
+        val animatedTrack = album.tracks.firstOrNull { it.animatedCoverId != null }
+        val showCurrentCard = phase == CardPhase.OPTIONS && reportHere == null &&
+            (staticTrack != null || animatedTrack != null || canDelete)
+        val shownStaticTrack = rememberLastWhile(showCurrentCard, staticTrack)
+        val shownAnimatedTrack = rememberLastWhile(showCurrentCard, animatedTrack)
+        val shownCanDelete = rememberLastWhile(showCurrentCard, canDelete)
+        AnimatedVisibility(
+            visible = showCurrentCard,
+            enter = AppMotion.expandVertical(Alignment.Top),
+            exit = AppMotion.shrinkVertical(Alignment.Top),
+        ) {
+            Column(Modifier.fillMaxWidth()) {
+                Spacer(Modifier.height(10.dp))
+                CurrentCoversCard(
+                    staticTrack = shownStaticTrack,
+                    animatedTrack = shownAnimatedTrack,
+                    showDelete = shownCanDelete,
+                    deleteEnabled = !isDownloadingThis && !coverFiles.isNullOrEmpty(),
+                    onDelete = { deleting = true },
+                )
             }
         }
     }
@@ -1003,10 +1005,16 @@ private fun StaticPreferencesSection(
     }
 }
 
-/** Buttons that open the album's current static cover and animated artwork in the phone's viewer, stacked full width. */
+/** Card below the album card: buttons that open the current animated artwork and static cover in the phone's viewer, side by side, with Delete at the end. */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun CurrentCoversCard(staticTrack: Track?, animatedTrack: Track?) {
+private fun CurrentCoversCard(
+    staticTrack: Track?,
+    animatedTrack: Track?,
+    showDelete: Boolean,
+    deleteEnabled: Boolean,
+    onDelete: () -> Unit,
+) {
     val surfaces = LocalAppSurfaces.current
     val ctx = LocalContext.current
     val view = LocalView.current
@@ -1023,34 +1031,48 @@ private fun CurrentCoversCard(staticTrack: Track?, animatedTrack: Track?) {
         shadowElevation = 12.dp,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            val staticId = staticTrack?.staticCoverId
-            if (staticTrack != null && staticId != null) {
-                FilledTonalButton(
-                    onClick = { open(staticTrack, staticId, staticTrack.staticCoverName) },
-                    shapes = ButtonDefaults.shapes(shape = CircleShape),
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
-                ) {
-                    Icon(painterResource(R.drawable.ic_image), contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Current static cover", style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
+        // Each current-cover button takes an equal share of the row; Delete closes it
+        Row(
+            Modifier.fillMaxWidth().padding(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             val animatedId = animatedTrack?.animatedCoverId
             if (animatedTrack != null && animatedId != null) {
-                FilledTonalButton(
-                    onClick = { open(animatedTrack, animatedId, animatedTrack.animatedCoverName) },
-                    shapes = ButtonDefaults.shapes(shape = CircleShape),
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
-                ) {
-                    Icon(painterResource(R.drawable.ic_play), contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Current animated artwork", style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                CurrentCoverButton("Animated", R.drawable.ic_play) {
+                    open(animatedTrack, animatedId, animatedTrack.animatedCoverName)
                 }
             }
+            val staticId = staticTrack?.staticCoverId
+            if (staticTrack != null && staticId != null) {
+                CurrentCoverButton("Static", R.drawable.ic_image) {
+                    open(staticTrack, staticId, staticTrack.staticCoverName)
+                }
+            }
+            if (animatedId == null && staticId == null) Spacer(Modifier.weight(1f))
+            AnimatedVisibility(
+                visible = showDelete,
+                enter = expandHorizontally(AppMotion.SpatialIntSize, expandFrom = Alignment.Start, clip = true) + fadeIn(tween(140)),
+                exit = shrinkHorizontally(AppMotion.SpatialIntSize, shrinkTowards = Alignment.Start, clip = true) + fadeOut(tween(90)),
+            ) {
+                DeleteCoversButton(enabled = deleteEnabled, onClick = onDelete)
+            }
         }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun RowScope.CurrentCoverButton(label: String, iconRes: Int, onClick: () -> Unit) {
+    FilledTonalButton(
+        onClick = onClick,
+        shapes = ButtonDefaults.shapes(shape = CircleShape),
+        contentPadding = PaddingValues(horizontal = 12.dp),
+        modifier = Modifier.weight(1f).height(50.dp),
+    ) {
+        Icon(painterResource(iconRes), contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(label, style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -1497,16 +1519,10 @@ private class CurrentCover(val thumb: ImageBitmap?, val width: Int, val height: 
 private fun loadCurrentCover(ctx: android.content.Context, t: Track): CurrentCover {
     val id = t.staticCoverId ?: return CurrentCover(null, 0, 0)
     val uri = DocumentsContract.buildDocumentUriUsingTree(t.tree, id)
-    val resolver = ctx.contentResolver
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    runCatching { resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) } }
-    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return CurrentCover(null, t.staticCoverWidth, t.staticCoverHeight)
-    var sample = 1
-    while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 360) sample *= 2
-    val bmp = runCatching {
-        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample }) }
-    }.getOrNull()
-    return CurrentCover(bmp?.asImageBitmap(), bounds.outWidth, bounds.outHeight)
+    val decoded = runCatching {
+        CoverFiles.decodeSampledStreamWithSize({ ctx.contentResolver.openInputStream(uri) }, 360)
+    }.getOrNull() ?: return CurrentCover(null, t.staticCoverWidth, t.staticCoverHeight)
+    return CurrentCover(decoded.bitmap?.asImageBitmap(), decoded.width, decoded.height)
 }
 
 /**

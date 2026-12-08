@@ -79,27 +79,41 @@ object CoverFiles {
         return (header[20].toInt() and 0x02) != 0
     }
 
-    /** Decodes [bytes] downsampled to fit around [targetPx] without allocating full-resolution bitmaps. */
+    /**
+     * The one downsampling rule for every cover decode: halve while both sides stay at or above
+     * [targetPx], so a square crop of the result is never blurrier than [targetPx].
+     */
+    private fun sampleSize(width: Int, height: Int, targetPx: Int): Int {
+        var sample = 1
+        while (minOf(width, height) / (sample * 2) >= targetPx) sample *= 2
+        return sample
+    }
+
+    /** Decodes [bytes] downsampled for [targetPx] without allocating full-resolution bitmaps. */
     fun decodeSampled(bytes: ByteArray, targetPx: Int, config: Bitmap.Config? = null): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-        var sample = 1
-        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= targetPx) sample *= 2
         val opts = BitmapFactory.Options().apply {
-            inSampleSize = sample
+            inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight, targetPx)
             if (config != null) inPreferredConfig = config
         }
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
     }
 
-    /** Decodes a stream opened twice via [open], downsampled so both sides are around [targetPx]. */
-    fun decodeSampledStream(open: () -> InputStream?, targetPx: Int): Bitmap? {
+    /** A downsampled decode plus the full size of the source image. */
+    class SampledImage(val bitmap: Bitmap?, val width: Int, val height: Int)
+
+    /** Decodes a stream opened twice via [open], downsampled for [targetPx]; null when the size can't be read. */
+    fun decodeSampledStreamWithSize(open: () -> InputStream?, targetPx: Int): SampledImage? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         open()?.use { BitmapFactory.decodeStream(it, null, bounds) }
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-        var sample = 1
-        while (bounds.outWidth / (sample * 2) >= targetPx && bounds.outHeight / (sample * 2) >= targetPx) sample *= 2
-        return open()?.use { BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample }) }
+        val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight, targetPx) }
+        val bmp = open()?.use { BitmapFactory.decodeStream(it, null, opts) }
+        return SampledImage(bmp, bounds.outWidth, bounds.outHeight)
     }
+
+    fun decodeSampledStream(open: () -> InputStream?, targetPx: Int): Bitmap? =
+        decodeSampledStreamWithSize(open, targetPx)?.bitmap
 }

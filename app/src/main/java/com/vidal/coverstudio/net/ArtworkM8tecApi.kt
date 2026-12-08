@@ -28,6 +28,9 @@ data class AnimatedArtworkResult(
 object ArtworkM8tecApi {
     private const val BASE = "https://artwork.m8tec.top"
 
+    /** Minimum gap between m8tec requests in long runs (availability check, batch download). */
+    const val REQUEST_INTERVAL_MS = 334L
+
     private val playlistPool = Executors.newFixedThreadPool(4, ThreadFactory { r ->
         Thread(r, "m8tec-hls").apply { isDaemon = true }
     })
@@ -224,12 +227,14 @@ object ArtworkM8tecApi {
         SearchOutcome.NotFound -> Availability.MISSING
     }
 
+    /** [pace] runs before each m8tec search request; long runs pass a shared [Net.pacer]. */
     fun lookup(
         artist: String,
         album: String,
         isCancelled: () -> Boolean = { false },
+        pace: (() -> Boolean) -> Unit = {},
     ): Lookup = when (
-        val outcome = forEachSearchHit(artist, album, {}, isCancelled) { res ->
+        val outcome = forEachSearchHit(artist, album, pace, isCancelled) { res ->
             val json = res.json
             val square = json.optNonBlank("url")
             val tall = json.optNonBlank("url_tall")

@@ -109,6 +109,7 @@ import com.vidal.coverstudio.scan.MediaPermissions
 import com.vidal.coverstudio.scan.ScanJob
 import com.vidal.coverstudio.ui.NavDeadZone
 import com.vidal.coverstudio.ui.components.AppDropdownMenu
+import com.vidal.coverstudio.ui.main.SessionCoverLookupCache
 import com.vidal.coverstudio.ui.theme.AppMotion
 import com.vidal.coverstudio.ui.theme.AppTheme
 import com.vidal.coverstudio.ui.theme.Appearance
@@ -510,6 +511,7 @@ class SettingsActivity : ComponentActivity() {
                     shapes = it,
                 ) {
                     AnimatedAvailability.clear()
+                    SessionCoverLookupCache.clearAnimated()
                     Toast.makeText(this@SettingsActivity, "Artwork availability cache erased", Toast.LENGTH_SHORT).show()
                 }
             }

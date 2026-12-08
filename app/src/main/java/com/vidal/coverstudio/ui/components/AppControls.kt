@@ -82,8 +82,6 @@ internal fun AppDropdownMenu(
     iconSize: Dp = 18.dp,
     header: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
-    val surfaces = LocalAppSurfaces.current
-    val safeSelected = selectedIndex.takeIf { it in options.indices } ?: -1
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismiss,
@@ -92,24 +90,54 @@ internal fun AppDropdownMenu(
         modifier = modifier,
     ) {
         header?.invoke(this)
-        val itemShape = RoundedCornerShape(itemCornerRadius)
-        options.forEachIndexed { i, opt ->
-            SelectableDropdownMenuItem(
-                selected = i == safeSelected,
-                onClick = { onPick(i) },
-                text = { Text(opt, style = MaterialTheme.typography.bodyLarge.copy(fontSize = fontSize, fontWeight = fontWeight)) },
-                shapes = MenuDefaults.itemShapes(shape = itemShape, selectedShape = itemShape),
-                leadingIcon = { Spacer(Modifier.size(iconSize)) },
-                selectedLeadingIcon = { Icon(painterResource(R.drawable.ic_check), contentDescription = null, modifier = Modifier.size(iconSize)) },
-                colors = MenuDefaults.selectableItemColors(
-                    containerColor = Color.Transparent,
-                    selectedContainerColor = surfaces.selection,
-                    selectedTextColor = surfaces.onSelection,
-                    selectedLeadingIconColor = surfaces.onSelection,
-                ),
-                modifier = Modifier.padding(horizontal = itemHorizontalPadding, vertical = 1.dp),
-            )
-        }
+        AppMenuOptions(
+            options = options,
+            selectedIndex = selectedIndex,
+            onPick = onPick,
+            itemCornerRadius = itemCornerRadius,
+            itemHorizontalPadding = itemHorizontalPadding,
+            fontSize = fontSize,
+            fontWeight = fontWeight,
+            iconSize = iconSize,
+        )
+    }
+}
+
+/**
+ * The option rows of [AppDropdownMenu], for menus that build their own popup: the picked one is
+ * highlighted with a check mark, the others keep the check's space so their text lines up.
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun AppMenuOptions(
+    options: List<String>,
+    selectedIndex: Int,
+    onPick: (Int) -> Unit,
+    itemCornerRadius: Dp = 14.dp,
+    itemHorizontalPadding: Dp = 6.dp,
+    fontSize: TextUnit = 14.5.sp,
+    fontWeight: FontWeight = FontWeight.Normal,
+    iconSize: Dp = 18.dp,
+) {
+    val surfaces = LocalAppSurfaces.current
+    val safeSelected = selectedIndex.takeIf { it in options.indices } ?: -1
+    val itemShape = RoundedCornerShape(itemCornerRadius)
+    options.forEachIndexed { i, opt ->
+        SelectableDropdownMenuItem(
+            selected = i == safeSelected,
+            onClick = { onPick(i) },
+            text = { Text(opt, style = MaterialTheme.typography.bodyLarge.copy(fontSize = fontSize, fontWeight = fontWeight)) },
+            shapes = MenuDefaults.itemShapes(shape = itemShape, selectedShape = itemShape),
+            leadingIcon = { Spacer(Modifier.size(iconSize)) },
+            selectedLeadingIcon = { Icon(painterResource(R.drawable.ic_check), contentDescription = null, modifier = Modifier.size(iconSize)) },
+            colors = MenuDefaults.selectableItemColors(
+                containerColor = Color.Transparent,
+                selectedContainerColor = surfaces.selection,
+                selectedTextColor = surfaces.onSelection,
+                selectedLeadingIconColor = surfaces.onSelection,
+            ),
+            modifier = Modifier.padding(horizontal = itemHorizontalPadding, vertical = 1.dp),
+        )
     }
 }
 
