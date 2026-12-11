@@ -560,7 +560,7 @@ class SettingsActivity : ComponentActivity() {
             buildAnnotatedString {
                 withLink(
                     LinkAnnotation.Url(
-                        "https://github.com/vidalwannabe/Artwork-Fetcher/releases",
+                        "https://github.com/vidalwannabe/Cover-Studio/releases",
                         TextLinkStyles(SpanStyle(color = linkColor, fontWeight = FontWeight.Bold)),
                     ),
                 ) { append("GitHub release page") }

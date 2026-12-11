@@ -21,7 +21,7 @@ import org.json.JSONObject
  */
 object Updater {
 
-    private const val API = "https://api.github.com/repos/vidalwannabe/Artwork-Fetcher/releases/latest"
+    private const val API = "https://api.github.com/repos/vidalwannabe/Cover-Studio/releases/latest"
 
     class Release(val version: String, val apkUrl: String, val notes: String)
 
