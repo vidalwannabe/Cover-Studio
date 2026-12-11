@@ -84,7 +84,7 @@ object Updater {
     fun check(current: String): Release? = try {
         failed = false
         val con = URL(API).openConnection() as HttpURLConnection
-        con.setRequestProperty("User-Agent", "ArtworkFetcher/$current")
+        con.setRequestProperty("User-Agent", "CoverStudio/$current")
         con.setRequestProperty("Accept", "application/vnd.github+json")
         con.connectTimeout = 10000; con.readTimeout = 15000
         try {
@@ -165,7 +165,7 @@ object Updater {
     fun download(ctx: Context, r: Release): File {
         val dir = File(ctx.cacheDir, "updates").apply { mkdirs() }
         dir.listFiles()?.forEach { it.delete() } // older APKs
-        val file = File(dir, "artwork_fetcher_${r.version}.apk")
+        val file = File(dir, "cover_studio_${r.version}.apk")
         val part = File(file.path + ".part")
         var url = URL(r.apkUrl)
         var con = (url.openConnection() as HttpURLConnection).apply {

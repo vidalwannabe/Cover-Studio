@@ -1,15 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  The launcher shows only the middle 72 dp of the 108 dp icon. The art is scaled to 80% around
-  the center (10.8 dp inset on every side); ic_logo, the icon on the home screen, uses the same
-  framing so both look alike.
+  The launcher shows the middle 72 dp of the 108 dp icon. The art fills that area up to the
+  33 dp safe-zone circle, so the layers need no inset; ic_logo, the icon in Settings, uses
+  the same art at the same size.
 -->
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
     <background android:drawable="@drawable/ic_launcher_background" />
-    <foreground>
-        <inset android:drawable="@drawable/ic_launcher_foreground" android:inset="10.8dp" />
-    </foreground>
-    <monochrome>
-        <inset android:drawable="@drawable/ic_launcher_monochrome" android:inset="10.8dp" />
-    </monochrome>
+    <foreground android:drawable="@drawable/ic_launcher_foreground" />
+    <monochrome android:drawable="@drawable/ic_launcher_monochrome" />
 </adaptive-icon>

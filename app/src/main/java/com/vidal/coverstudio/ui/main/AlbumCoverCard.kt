@@ -1379,9 +1379,8 @@ private fun StaticPickGrid(
 }
 
 /**
- * Scrolling grid of static covers with their real size; shared with the batch dock. Its column
- * count comes from "Browse grid" in Settings (2 to 6); from [COMPACT_PICK_COLUMNS] on, cells show
- * only a short size.
+ * Scrolling grid of static covers with their real size, in [PICK_COLUMNS] columns; shared with the
+ * batch dock.
  * Before the grid shows, only the first bytes of each file are read, enough for its width and
  * height, so the covers are listed from the largest to the smallest (3000×3000 before
  * 1400×1400). Thumbnails come from the small preview images; the full file is downloaded only
@@ -1399,10 +1398,6 @@ internal fun StaticPickGridBody(
     current: Track? = null,
 ) {
     val maxH = LocalConfiguration.current.screenHeightDp.dp * maxHeightFraction
-    val ctx = LocalContext.current
-    val prefs = remember(ctx) { ctx.getSharedPreferences(AppPrefs.PREFS_NAME, android.content.Context.MODE_PRIVATE) }
-    val columns = rememberPref(prefs) { AppPrefs.browseGrid(this) }
-    val compact = columns >= COMPACT_PICK_COLUMNS
     // Sizes come from the session cache: the card starts reading them right after its search, so
     // the grid usually opens at once; otherwise it waits for the last one, to order the covers
     val cachedSizes = remember(candidates, quality) { StaticPickCache.cachedSizes(candidates, quality) }
@@ -1440,17 +1435,17 @@ internal fun StaticPickGridBody(
         }
     }
     LazyVerticalGrid(
-        columns = GridCells.Fixed(columns),
+        columns = GridCells.Fixed(PICK_COLUMNS),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
         contentPadding = PaddingValues(bottom = bottomPadding),
         modifier = Modifier.fillMaxWidth().heightIn(max = maxH),
     ) {
         if (current != null) {
-            item(key = "current") { CurrentPickCell(current, compact) }
+            item(key = "current") { CurrentPickCell(current) }
         }
         items(ordered, key = { it.urlFor(StaticQuality.ORIGINAL) }) { cand ->
-            PickCell(cand, quality, loaded[cand.urlFor(quality)] ?: PickSize.UNREACHABLE, compact, onPick)
+            PickCell(cand, quality, loaded[cand.urlFor(quality)] ?: PickSize.UNREACHABLE, onPick)
         }
     }
 }
@@ -1465,18 +1460,12 @@ private fun HeaderThumbBox(content: @Composable BoxScope.() -> Unit) {
     )
 }
 
-/** From this many columns on, pick cells are too narrow for the source and title: they show only a short size. */
-private const val COMPACT_PICK_COLUMNS = 4
+/** Column count of the static pick grid. */
+private const val PICK_COLUMNS = 2
 
-/**
- * Size line of a pick cell: "3000×3000", or in [compact] cells "3000²" for a square and
- * "3000×2000" otherwise, with "N/A" and "?" in place of the longer texts.
- */
-private fun pickSizeLabel(width: Int, height: Int, compact: Boolean): String = when {
-    width <= 0 || height <= 0 -> if (compact) "?" else "Size unknown"
-    compact && width == height -> "$width²"
-    else -> "$width×$height"
-}
+/** Size line of a pick cell: "3000×3000", or "Size unknown". */
+private fun pickSizeLabel(width: Int, height: Int): String =
+    if (width <= 0 || height <= 0) "Size unknown" else "$width×$height"
 
 /** Real size of a cover file, read from its first bytes; [reachable] is false when it couldn't be read. */
 private class PickSize(val width: Int, val height: Int, val reachable: Boolean) {
@@ -1637,7 +1626,6 @@ private fun PickCell(
     cand: StaticCoverCandidate,
     quality: StaticQuality,
     size: PickSize,
-    compact: Boolean,
     onPick: (StaticCoverCandidate) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -1646,16 +1634,16 @@ private fun PickCell(
     val thumb = rememberPickThumb(cand.previewUrl, cand.source.label)
     val failed = !size.reachable
     val sizeLabel = when {
-        failed -> if (compact) "N/A" else "Not available"
-        !size.known -> pickSizeLabel(0, 0, compact)
+        failed -> "Not available"
+        !size.known -> pickSizeLabel(0, 0)
         else -> {
             val max = quality.maxPx
             val big = maxOf(size.width, size.height)
             if (max != null && big > max) {
                 val k = max.toFloat() / big
-                pickSizeLabel((size.width * k).toInt(), (size.height * k).toInt(), compact)
+                pickSizeLabel((size.width * k).toInt(), (size.height * k).toInt())
             } else {
-                pickSizeLabel(size.width, size.height, compact)
+                pickSizeLabel(size.width, size.height)
             }
         }
     }
@@ -1665,7 +1653,7 @@ private fun PickCell(
             onPick(cand)
         },
         enabled = !failed,
-        shape = RoundedCornerShape(if (compact) 14.dp else 18.dp),
+        shape = RoundedCornerShape(18.dp),
         color = surfaces.inset,
         modifier = Modifier.fillMaxWidth().semantics {
             contentDescription = listOf(cand.source.label, cand.title, sizeLabel).filter { it.isNotBlank() }.joinToString(", ")
@@ -1679,7 +1667,6 @@ private fun PickCell(
             source = cand.source.label,
             title = cand.title,
             sourceColor = colors.onSurfaceVariant,
-            compact = compact,
         )
     }
 }
@@ -1714,7 +1701,7 @@ private fun CardStatusRow(text: String, showRetry: Boolean, onRetry: () -> Unit)
 
 /**
  * Inside of a pick-grid cell: square thumbnail, then the size with the source on the right, and
- * the release title below. [compact] cells (narrow columns) show only the size, centered.
+ * the release title below.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -1726,17 +1713,16 @@ private fun PickCellContent(
     source: String,
     title: String,
     sourceColor: Color,
-    compact: Boolean,
 ) {
     val surfaces = LocalAppSurfaces.current
-    Column(Modifier.padding(if (compact) 4.dp else 6.dp)) {
+    Column(Modifier.padding(6.dp)) {
         val thumbAlphaState = animateFloatAsState(if (thumb != null) 1f else 0f, tween(180), label = "pick thumb fade")
         Box(
-            Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(if (compact) 10.dp else 13.dp)).background(surfaces.card),
+            Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(13.dp)).background(surfaces.card),
             contentAlignment = Alignment.Center,
         ) {
             if (!loaded) {
-                LoadingIndicator(modifier = Modifier.size(if (compact) 24.dp else 36.dp))
+                LoadingIndicator(modifier = Modifier.size(36.dp))
             } else if (thumb == null) {
                 Icon(painterResource(R.drawable.ic_image), contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -1750,43 +1736,31 @@ private fun PickCellContent(
             }
         }
         val sizeStyle = MaterialTheme.typography.labelLarge.copy(fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum")
-        if (compact) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 4.dp, top = 6.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(sizeLabel, style = sizeStyle, color = sizeColor, maxLines = 1)
+            Spacer(Modifier.width(6.dp))
             Text(
-                sizeLabel,
-                style = sizeStyle.copy(fontSize = 11.5.sp),
-                color = sizeColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 1.dp),
-            )
-        } else {
-            Row(
-                Modifier.fillMaxWidth().padding(start = 4.dp, top = 6.dp, end = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(sizeLabel, style = sizeStyle, color = sizeColor, maxLines = 1)
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    source,
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                    color = sourceColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.End,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            // Always one line, empty when there's no title, so cells in a row keep the same height
-            Text(
-                title,
+                source,
                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                 color = sourceColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 2.dp),
+                textAlign = TextAlign.End,
+                modifier = Modifier.weight(1f),
             )
         }
+        // Always one line, empty when there's no title, so cells in a row keep the same height
+        Text(
+            title,
+            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+            color = sourceColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 2.dp),
+        )
     }
 }
 
@@ -1808,16 +1782,16 @@ private fun loadCurrentCover(ctx: android.content.Context, t: Track): CurrentCov
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun CurrentPickCell(track: Track, compact: Boolean) {
+private fun CurrentPickCell(track: Track) {
     val tones = LocalAppTones.current
     val ctx = LocalContext.current
     val cover by produceState<CurrentCover?>(initialValue = null, track.tree, track.staticCoverId) {
         value = withContext(Dispatchers.IO) { loadCurrentCover(ctx, track) }
     }
     val loaded = cover
-    val sizeLabel = if (loaded == null) "" else pickSizeLabel(loaded.width, loaded.height, compact)
+    val sizeLabel = if (loaded == null) "" else pickSizeLabel(loaded.width, loaded.height)
     Surface(
-        shape = RoundedCornerShape(if (compact) 14.dp else 18.dp),
+        shape = RoundedCornerShape(18.dp),
         color = tones.infoContainer,
         modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Current cover, $sizeLabel" },
     ) {
@@ -1829,7 +1803,6 @@ private fun CurrentPickCell(track: Track, compact: Boolean) {
             source = "Current",
             title = "",
             sourceColor = tones.info.copy(alpha = 0.8f),
-            compact = compact,
         )
     }
 }

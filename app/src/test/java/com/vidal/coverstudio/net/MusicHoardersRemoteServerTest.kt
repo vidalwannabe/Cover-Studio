@@ -28,7 +28,7 @@ class MusicHoardersRemoteServerTest {
         assertTrue(darkUrl.contains("sources=applemusic"))
         assertTrue(darkUrl.contains("theme=dark"))
         assertTrue(darkUrl.contains("remote.port=45678"))
-        assertTrue(darkUrl.contains("remote.agent=ArtworkFetcher%2F1.0"))
+        assertTrue(darkUrl.contains("remote.agent=CoverStudio%2F1.0"))
         assertTrue(darkUrl.contains("remote.text="))
 
         val lightUrl = MusicHoardersRemoteServer.buildPickerUrl(
