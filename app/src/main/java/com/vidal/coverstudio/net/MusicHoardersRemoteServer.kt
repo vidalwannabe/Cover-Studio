@@ -291,7 +291,7 @@ class MusicHoardersRemoteServer(
             darkTheme: Boolean,
             country: String = "us",
             agent: String = "ArtworkFetcher/1.0",
-            text: String = "Tap an animated cover (MP4) to download it in Artwork Fetcher",
+            text: String = "Tap an animated cover (MP4) to download it in CoverSync",
         ): String {
             val params = buildList {
                 val art = AlbumQueryUtil.mainArtist(artist).ifBlank { artist.trim() }

@@ -12,6 +12,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -22,6 +23,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,6 +37,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -43,6 +46,8 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ButtonGroup
+import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -52,6 +57,7 @@ import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.IconButtonShapes
 import androidx.compose.material3.ListItemColors
 import androidx.compose.material3.ListItemShapes
 import androidx.compose.material3.MaterialTheme
@@ -73,6 +79,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -138,6 +145,7 @@ class SettingsActivity : ComponentActivity() {
     private var theme by mutableStateOf("system")
     private var dynamic by mutableStateOf(false)
     private var black by mutableStateOf(false)
+    private var browseGrid by mutableStateOf(AppPrefs.BROWSE_GRID_MIN)
 
     // Library
     private var folders by mutableStateOf<List<MusicFolder>>(emptyList())
@@ -149,6 +157,7 @@ class SettingsActivity : ComponentActivity() {
     private var animTall by mutableStateOf(true)
     private var animQuality by mutableStateOf(AnimatedQualityPref.Q2160_HEVC.key)
     private var animFormat by mutableStateOf("mp4")
+    private var animDeepSearch by mutableStateOf(false)
 
     // Downloads — Static
     private var staticName by mutableStateOf(AppPrefs.DEFAULT_COVER_NAME)
@@ -200,6 +209,7 @@ class SettingsActivity : ComponentActivity() {
         theme = look.theme
         dynamic = look.dynamic
         black = look.black
+        browseGrid = AppPrefs.browseGrid(prefs)
 
         folders = MusicFolder.load(prefs)
         groupByArtist = AppPrefs.groupByArtist(prefs)
@@ -208,6 +218,7 @@ class SettingsActivity : ComponentActivity() {
         animTall = AppPrefs.animTall(prefs)
         animQuality = AppPrefs.animQuality(prefs).key
         animFormat = AppPrefs.animFormat(prefs).key
+        animDeepSearch = AppPrefs.animDeepSearch(prefs)
 
         staticName = AppPrefs.staticName(prefs)
         staticQuality = AppPrefs.staticQuality(prefs).key
@@ -262,11 +273,13 @@ class SettingsActivity : ComponentActivity() {
             .putString(AppPrefs.THEME, theme)
             .putBoolean(AppPrefs.DYNAMIC, dynamic)
             .putBoolean(AppPrefs.BLACK, black)
+            .putInt(AppPrefs.BROWSE_GRID, browseGrid)
             .putBoolean(AppPrefs.GROUP_BY_ARTIST, groupByArtist)
             .putString(AppPrefs.ANIM_NAME, cleanAnimName)
             .putBoolean(AppPrefs.ANIM_TALL, animTall)
             .putString(AppPrefs.ANIM_QUALITY, animQuality)
             .putString(AppPrefs.ANIM_FORMAT, animFormat)
+            .putBoolean(AppPrefs.ANIM_DEEP_SEARCH, animDeepSearch)
             .putString(AppPrefs.STATIC_NAME, cleanStaticName)
             .putString(AppPrefs.STATIC_QUALITY, staticQuality)
             .putString(AppPrefs.STATIC_FORMAT, staticFormat)
@@ -407,6 +420,102 @@ class SettingsActivity : ComponentActivity() {
             }
             item { SwitchRow("Pure black", black, it, AnnotatedString("Black background in dark mode, for AMOLED screens.")) { v -> black = v; commit() } }
         }
+
+        Header("Behavior")
+        Group {
+            item { BrowseGridRow(it) }
+        }
+    }
+
+    /**
+     * Columns in the static cover grid of Browse (card and batch dock): −, the number and + in a
+     * [ButtonGroup] of connected buttons, one column at a time, like "Timing range" in TTML Studio.
+     * The number pulses when it changes.
+     */
+    @Composable
+    private fun BrowseGridRow(shapes: ListItemShapes) {
+        val surfaces = LocalAppSurfaces.current
+        val pulse = remember { Animatable(1f) }
+        var shown by remember { mutableStateOf(browseGrid) }
+        val bounce = MaterialTheme.motionScheme.fastSpatialSpec<Float>()
+        LaunchedEffect(browseGrid) {
+            if (browseGrid == shown) return@LaunchedEffect
+            shown = browseGrid
+            pulse.snapTo(0.88f)
+            pulse.animateTo(1f, bounce)
+        }
+        fun step(by: Int) {
+            val next = (browseGrid + by).coerceIn(AppPrefs.BROWSE_GRID_MIN, AppPrefs.BROWSE_GRID_MAX)
+            if (next == browseGrid) return
+            browseGrid = next
+            commit()
+        }
+        val leading = ButtonGroupDefaults.connectedLeadingButtonShapes().let { IconButtonShapes(it.shape, it.pressedShape) }
+        val trailing = ButtonGroupDefaults.connectedTrailingButtonShapes().let { IconButtonShapes(it.shape, it.pressedShape) }
+        val middle = ButtonGroupDefaults.connectedMiddleButtonShapes().shape
+        val less = remember { MutableInteractionSource() }
+        val more = remember { MutableInteractionSource() }
+        SegmentedListItem(
+            shapes = shapes,
+            colors = rowColors,
+            contentPadding = PaddingValues(start = 20.dp, top = 14.dp, end = 12.dp, bottom = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            supportingContent = { Text("How many columns the static cover grid shows when you browse covers.", style = subtitleStyle, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+            trailingContent = {
+                ButtonGroup(
+                    overflowIndicator = { menu -> ButtonGroupDefaults.OverflowIndicator(menu) },
+                    horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+                ) {
+                    customItem(
+                        buttonGroupContent = {
+                            FilledTonalIconButton(
+                                onClick = { step(-1) },
+                                enabled = browseGrid > AppPrefs.BROWSE_GRID_MIN,
+                                shapes = leading,
+                                interactionSource = less,
+                                modifier = Modifier.animateWidth(less).height(44.dp).widthIn(min = 44.dp),
+                            ) {
+                                Icon(painterResource(R.drawable.ic_remove), contentDescription = "Fewer columns")
+                            }
+                        },
+                        menuContent = {},
+                    )
+                    customItem(
+                        buttonGroupContent = {
+                            Surface(
+                                shape = middle,
+                                color = surfaces.inset,
+                                modifier = Modifier.height(44.dp).widthIn(min = 64.dp).semantics { contentDescription = "Browse grid, $browseGrid columns" },
+                            ) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp)) {
+                                    Text(
+                                        "$browseGrid",
+                                        style = MaterialTheme.typography.titleLargeEmphasized.copy(fontFamily = LocalAppFonts.current.numbers, fontSize = 18.sp, fontFeatureSettings = "tnum"),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.scale(pulse.value),
+                                    )
+                                }
+                            }
+                        },
+                        menuContent = {},
+                    )
+                    customItem(
+                        buttonGroupContent = {
+                            FilledTonalIconButton(
+                                onClick = { step(1) },
+                                enabled = browseGrid < AppPrefs.BROWSE_GRID_MAX,
+                                shapes = trailing,
+                                interactionSource = more,
+                                modifier = Modifier.animateWidth(more).height(44.dp).widthIn(min = 44.dp),
+                            ) {
+                                Icon(painterResource(R.drawable.ic_add), contentDescription = "More columns")
+                            }
+                        },
+                        menuContent = {},
+                    )
+                }
+            },
+        ) { Text("Browse grid", style = titleStyle, color = MaterialTheme.colorScheme.onSurface) }
     }
 
     @Composable
@@ -499,20 +608,28 @@ class SettingsActivity : ComponentActivity() {
                 }
             }
             item {
+                SwitchRow(
+                    "Deep search",
+                    animDeepSearch,
+                    it,
+                    AnnotatedString(AvailabilityChecker.DEEP_SEARCH_SUBTITLE),
+                ) { v -> animDeepSearch = v; commit() }
+            }
+            item {
                 val n = remember(availVersion) { AnimatedAvailability.checkedCount }
                 ActionRow(
-                    "Erase artwork availability cache",
+                    "Reset artwork availability cache",
                     when {
                         check.running -> "Wait until the availability check finishes."
                         n == 0 -> "No albums have been checked for animated artwork."
-                        else -> "Erasing lets the app check them again."
+                        else -> "Next check will run through every album without animated artwork."
                     },
                     enabled = n > 0 && !check.running,
                     shapes = it,
                 ) {
                     AnimatedAvailability.clear()
                     SessionCoverLookupCache.clearAnimated()
-                    Toast.makeText(this@SettingsActivity, "Artwork availability cache erased", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@SettingsActivity, "Artwork availability cache reset", Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -521,7 +638,7 @@ class SettingsActivity : ComponentActivity() {
         Group {
             item {
                 SwitchRow(
-                    "Enable Cover Art Archive on \u201CPick a cover\u201D",
+                    "Enable Cover Art Archive",
                     staticCaaPick,
                     it,
                     AnnotatedString("More results but slower loading. It may need \u201Cretry\u201D sometimes."),
