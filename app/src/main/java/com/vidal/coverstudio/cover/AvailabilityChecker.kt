@@ -75,6 +75,11 @@ object AvailabilityChecker {
             if (targets.isEmpty()) return StartResult.NothingToCheck
             wasFirstCheck = !app.getSharedPreferences(AppPrefs.PREFS_NAME, Context.MODE_PRIVATE)
                 .getBoolean(PREF_INTRO_DONE, false)
+            // Any started check ends the home screen's intro card, also one started from Settings
+            if (wasFirstCheck) {
+                app.getSharedPreferences(AppPrefs.PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit().putBoolean(PREF_INTRO_DONE, true).apply()
+            }
             stopFlag = flag
             val prevId = _state.value.finishedId
             _state.value = CheckState(

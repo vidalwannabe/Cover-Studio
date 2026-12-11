@@ -1,4 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  Launcher icon foreground. The art is drawn in the visible 72 dp, offset 18 dp into the
+  108 dp canvas, with no extra inset.
+  Geometry (72 dp visible area, center 36,36, safe zone radius 33): the 33 dp sleeve and the
+  16.5 dp disc sit on the diagonal through the center; the disc is centered on the sleeve's
+  top-right corner, and every circle and arc of the disc shares that center. The three arcs
+  (30 deg each, 15 deg apart) are centered up, on the diagonal and to the right. Every slope in
+  the sleeve art is 45 deg. ic_logo and ic_launcher_monochrome use the same numbers.
+-->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
@@ -6,16 +15,58 @@
     android:viewportHeight="108">
     <group android:translateX="18" android:translateY="18">
         <path
-            android:fillColor="#40FFFFFF"
-            android:pathData="M24,14H48A6,6 0,0 1,54 20V24H18V20A6,6 0,0 1,24 14Z" />
+            android:strokeColor="#FFFFD54F"
+            android:strokeWidth="2.5"
+            android:strokeLineCap="round"
+            android:pathData="M38.065,8.216A21,21 0 0 1 48.935,8.216" />
         <path
-            android:fillColor="#FFFFFFFF"
-            android:pathData="M22,22H50A6,6 0,0 1,56 28V50A6,6 0,0 1,50 56H22A6,6 0,0 1,16 50V28A6,6 0,0 1,22 22Z" />
+            android:strokeColor="#A6FFD54F"
+            android:strokeWidth="2.5"
+            android:strokeLineCap="round"
+            android:pathData="M54,10.313A21,21 0 0 1 61.687,18" />
         <path
-            android:fillColor="#FF1A1A1E"
-            android:pathData="M36,28A11,11 0,1 0,47 39A11,11 0,0 0,36 28ZM36,42A3,3 0,1 1,39 39A3,3 0,0 1,36 42Z" />
+            android:strokeColor="#4DFFD54F"
+            android:strokeWidth="2.5"
+            android:strokeLineCap="round"
+            android:pathData="M63.784,23.065A21,21 0 0 1 63.784,33.935" />
+        <path
+            android:fillColor="#FF0E0E10"
+            android:strokeColor="#2EFFFFFF"
+            android:strokeWidth="1"
+            android:pathData="M27,28.5a16.5,16.5 0 1 1 33,0a16.5,16.5 0 1 1 -33,0Z" />
+        <path
+            android:strokeColor="#1FFFFFFF"
+            android:strokeWidth="1"
+            android:pathData="M32.5,28.5a11,11 0 1 1 22,0a11,11 0 1 1 -22,0Z" />
+        <path
+            android:strokeColor="#59FFFFFF"
+            android:strokeWidth="1.25"
+            android:strokeLineCap="round"
+            android:pathData="M43.5,17.5A11,11 0 0 1 54.5,28.5" />
         <path
             android:fillColor="#FFFFD54F"
-            android:pathData="M48,26m-3,0a3,3 0,1 1,6 0a3,3 0,1 1,-6 0" />
+            android:pathData="M38,28.5a5.5,5.5 0 1 1 11,0a5.5,5.5 0 1 1 -11,0Z" />
+        <path
+            android:fillColor="#FF0E0E10"
+            android:pathData="M42,28.5a1.5,1.5 0 1 1 3,0a1.5,1.5 0 1 1 -3,0Z" />
+        <path
+            android:fillColor="#FF3C3C40"
+            android:pathData="M18.5,28.5H35.5A8,8 0 0 1 43.5,36.5V53.5A8,8 0 0 1 35.5,61.5H18.5A8,8 0 0 1 10.5,53.5V36.5A8,8 0 0 1 18.5,28.5Z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M10.5,53.5V36.5A8,8 0 0 1 18.5,28.5H35.5A8,8 0 0 1 43.5,36.5V53.5A8,8 0 0 1 43.074,56.074L32.5,45.5L25.5,52.5L18.5,45.5Z" />
+        <path
+            android:strokeColor="#401A1A1E"
+            android:strokeWidth="2.5"
+            android:strokeLineCap="round"
+            android:pathData="M18.25,36.5H24.75" />
+        <path
+            android:strokeColor="#661A1A1E"
+            android:strokeWidth="2.5"
+            android:strokeLineCap="round"
+            android:pathData="M20.25,40.5H24.75" />
+        <path
+            android:fillColor="#FFFFD54F"
+            android:pathData="M28.5,38.5a4,4 0 1 1 8,0a4,4 0 1 1 -8,0Z" />
     </group>
 </vector>

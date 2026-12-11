@@ -68,6 +68,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.PlatformTextStyle
@@ -202,7 +203,7 @@ internal fun PinnedLibraryHeader(
                 )
                 // Name only, no logo; upright and 30 sp like the Settings titles, smaller only if the row is short
                 BasicText(
-                    "CoverSync",
+                    stringResource(R.string.app_name),
                     style = MaterialTheme.typography.displaySmallEmphasized.copy(
                         fontFamily = LocalAppFonts.current.display,
                         color = colors.onSurface,

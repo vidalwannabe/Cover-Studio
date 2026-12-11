@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -12,8 +13,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -23,7 +22,6 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,7 +35,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -46,8 +43,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ButtonGroup
-import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -57,7 +52,6 @@ import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
-import androidx.compose.material3.IconButtonShapes
 import androidx.compose.material3.ListItemColors
 import androidx.compose.material3.ListItemShapes
 import androidx.compose.material3.MaterialTheme
@@ -79,7 +73,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -87,6 +80,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -141,11 +136,10 @@ class SettingsActivity : ComponentActivity() {
     private val prefs by lazy { getSharedPreferences(AppPrefs.PREFS_NAME, MODE_PRIVATE) }
     private val nf: NumberFormat = NumberFormat.getIntegerInstance(Locale.US)
 
-    // Appearance & behavior
+    // Appearance
     private var theme by mutableStateOf("system")
     private var dynamic by mutableStateOf(false)
     private var black by mutableStateOf(false)
-    private var browseGrid by mutableStateOf(AppPrefs.BROWSE_GRID_MIN)
 
     // Library
     private var folders by mutableStateOf<List<MusicFolder>>(emptyList())
@@ -209,7 +203,6 @@ class SettingsActivity : ComponentActivity() {
         theme = look.theme
         dynamic = look.dynamic
         black = look.black
-        browseGrid = AppPrefs.browseGrid(prefs)
 
         folders = MusicFolder.load(prefs)
         groupByArtist = AppPrefs.groupByArtist(prefs)
@@ -273,7 +266,6 @@ class SettingsActivity : ComponentActivity() {
             .putString(AppPrefs.THEME, theme)
             .putBoolean(AppPrefs.DYNAMIC, dynamic)
             .putBoolean(AppPrefs.BLACK, black)
-            .putInt(AppPrefs.BROWSE_GRID, browseGrid)
             .putBoolean(AppPrefs.GROUP_BY_ARTIST, groupByArtist)
             .putString(AppPrefs.ANIM_NAME, cleanAnimName)
             .putBoolean(AppPrefs.ANIM_TALL, animTall)
@@ -313,18 +305,11 @@ class SettingsActivity : ComponentActivity() {
         BackHandler(enabled = page != SettingsPage.ROOT) { page = SettingsPage.ROOT }
         val pageTitle = when (page) {
             SettingsPage.ROOT -> "Settings"
-            SettingsPage.APPEARANCE -> "Appearance\nand behavior"
+            SettingsPage.APPEARANCE -> "Appearance"
             SettingsPage.LIBRARY -> "Library"
             SettingsPage.DOWNLOADS -> "Downloads"
             SettingsPage.ABOUT -> "About"
         }
-        // "Appearance and behavior" breaks into two lines, so its bar grows to fit them
-        val twoLineTitle = '\n' in pageTitle
-        val barHeight by animateDpAsState(
-            if (twoLineTitle) 104.dp else TopAppBarDefaults.TopAppBarExpandedHeight,
-            AppMotion.SpatialDp,
-            label = "settings bar height",
-        )
         Scaffold(
             containerColor = surfaces.screen,
             topBar = {
@@ -343,12 +328,11 @@ class SettingsActivity : ComponentActivity() {
                                     lineHeight = 34.sp,
                                     letterSpacing = (-0.01).em,
                                 ),
-                                maxLines = 2,
+                                maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
                     },
-                    expandedHeight = barHeight,
                     navigationIcon = {
                         FilledTonalIconButton(
                             onClick = { if (page == SettingsPage.ROOT) finish() else page = SettingsPage.ROOT },
@@ -398,7 +382,7 @@ class SettingsActivity : ComponentActivity() {
         val librarySummary = if (folders.isEmpty()) "No folders yet" else nf.plural(folders.size, "folder", "folders")
         Spacer(Modifier.height(8.dp))
         Group {
-            item { CategoryRow("Appearance and behavior", "Theme, colors", R.drawable.ic_palette, it) { page = SettingsPage.APPEARANCE } }
+            item { CategoryRow("Appearance", "Theme, colors", R.drawable.ic_palette, it) { page = SettingsPage.APPEARANCE } }
             item { CategoryRow("Library", librarySummary, R.drawable.ic_folder, it) { page = SettingsPage.LIBRARY } }
             item { CategoryRow("Downloads", "Animated & static name, quality, format", R.drawable.ic_download, it) { page = SettingsPage.DOWNLOADS } }
             item { CategoryRow("About", "Version $version  \u00B7  Updates", R.drawable.ic_info, it) { page = SettingsPage.ABOUT } }
@@ -420,102 +404,6 @@ class SettingsActivity : ComponentActivity() {
             }
             item { SwitchRow("Pure black", black, it, AnnotatedString("Black background in dark mode, for AMOLED screens.")) { v -> black = v; commit() } }
         }
-
-        Header("Behavior")
-        Group {
-            item { BrowseGridRow(it) }
-        }
-    }
-
-    /**
-     * Columns in the static cover grid of Browse (card and batch dock): −, the number and + in a
-     * [ButtonGroup] of connected buttons, one column at a time, like "Timing range" in TTML Studio.
-     * The number pulses when it changes.
-     */
-    @Composable
-    private fun BrowseGridRow(shapes: ListItemShapes) {
-        val surfaces = LocalAppSurfaces.current
-        val pulse = remember { Animatable(1f) }
-        var shown by remember { mutableStateOf(browseGrid) }
-        val bounce = MaterialTheme.motionScheme.fastSpatialSpec<Float>()
-        LaunchedEffect(browseGrid) {
-            if (browseGrid == shown) return@LaunchedEffect
-            shown = browseGrid
-            pulse.snapTo(0.88f)
-            pulse.animateTo(1f, bounce)
-        }
-        fun step(by: Int) {
-            val next = (browseGrid + by).coerceIn(AppPrefs.BROWSE_GRID_MIN, AppPrefs.BROWSE_GRID_MAX)
-            if (next == browseGrid) return
-            browseGrid = next
-            commit()
-        }
-        val leading = ButtonGroupDefaults.connectedLeadingButtonShapes().let { IconButtonShapes(it.shape, it.pressedShape) }
-        val trailing = ButtonGroupDefaults.connectedTrailingButtonShapes().let { IconButtonShapes(it.shape, it.pressedShape) }
-        val middle = ButtonGroupDefaults.connectedMiddleButtonShapes().shape
-        val less = remember { MutableInteractionSource() }
-        val more = remember { MutableInteractionSource() }
-        SegmentedListItem(
-            shapes = shapes,
-            colors = rowColors,
-            contentPadding = PaddingValues(start = 20.dp, top = 14.dp, end = 12.dp, bottom = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            supportingContent = { Text("How many columns the static cover grid shows when you browse covers.", style = subtitleStyle, color = MaterialTheme.colorScheme.onSurfaceVariant) },
-            trailingContent = {
-                ButtonGroup(
-                    overflowIndicator = { menu -> ButtonGroupDefaults.OverflowIndicator(menu) },
-                    horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
-                ) {
-                    customItem(
-                        buttonGroupContent = {
-                            FilledTonalIconButton(
-                                onClick = { step(-1) },
-                                enabled = browseGrid > AppPrefs.BROWSE_GRID_MIN,
-                                shapes = leading,
-                                interactionSource = less,
-                                modifier = Modifier.animateWidth(less).height(44.dp).widthIn(min = 44.dp),
-                            ) {
-                                Icon(painterResource(R.drawable.ic_remove), contentDescription = "Fewer columns")
-                            }
-                        },
-                        menuContent = {},
-                    )
-                    customItem(
-                        buttonGroupContent = {
-                            Surface(
-                                shape = middle,
-                                color = surfaces.inset,
-                                modifier = Modifier.height(44.dp).widthIn(min = 64.dp).semantics { contentDescription = "Browse grid, $browseGrid columns" },
-                            ) {
-                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp)) {
-                                    Text(
-                                        "$browseGrid",
-                                        style = MaterialTheme.typography.titleLargeEmphasized.copy(fontFamily = LocalAppFonts.current.numbers, fontSize = 18.sp, fontFeatureSettings = "tnum"),
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.scale(pulse.value),
-                                    )
-                                }
-                            }
-                        },
-                        menuContent = {},
-                    )
-                    customItem(
-                        buttonGroupContent = {
-                            FilledTonalIconButton(
-                                onClick = { step(1) },
-                                enabled = browseGrid < AppPrefs.BROWSE_GRID_MAX,
-                                shapes = trailing,
-                                interactionSource = more,
-                                modifier = Modifier.animateWidth(more).height(44.dp).widthIn(min = 44.dp),
-                            ) {
-                                Icon(painterResource(R.drawable.ic_add), contentDescription = "More columns")
-                            }
-                        },
-                        menuContent = {},
-                    )
-                }
-            },
-        ) { Text("Browse grid", style = titleStyle, color = MaterialTheme.colorScheme.onSurface) }
     }
 
     @Composable
@@ -684,6 +572,33 @@ class SettingsActivity : ComponentActivity() {
         }
         Header("About")
         AboutCard()
+        Header("Credits")
+        Group {
+            CREDITS.forEach { c -> item { CreditRow(c, it) } }
+        }
+    }
+
+    /** One artwork source in Credits; the whole row opens its site. */
+    @Composable
+    private fun CreditRow(credit: Credit, shapes: ListItemShapes) {
+        val colors = MaterialTheme.colorScheme
+        val view = LocalView.current
+        val uriHandler = LocalUriHandler.current
+        SegmentedListItem(
+            onClick = {
+                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                runCatching { uriHandler.openUri(credit.url) }
+            },
+            shapes = shapes,
+            colors = rowColors,
+            contentPadding = PaddingValues(start = 20.dp, top = 14.dp, end = 16.dp, bottom = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            supportingContent = { Text(credit.provides, style = subtitleStyle, color = colors.onSurfaceVariant) },
+            trailingContent = {
+                Icon(painterResource(R.drawable.ic_open_in_new), contentDescription = null, tint = colors.primary, modifier = Modifier.size(20.dp))
+            },
+            modifier = Modifier.semantics { contentDescription = "${credit.name}, ${credit.provides}, opens ${credit.url}" },
+        ) { Text(credit.name, style = titleStyle, color = colors.onSurface) }
     }
 
     @Composable
@@ -1032,14 +947,20 @@ class SettingsActivity : ComponentActivity() {
     private fun credits(color: Color): AnnotatedString = buildAnnotatedString {
         val style = TextLinkStyles(SpanStyle(color = color, fontWeight = FontWeight.Bold))
         fun link(label: String, url: String) = withLink(LinkAnnotation.Url(url, style)) { append(label) }
-        append("Animated artwork from ")
-        link("artwork.m8tec.top", "https://artwork.m8tec.top")
-        append(" and ")
-        link("covers.musichoarders.xyz", "https://covers.musichoarders.xyz")
-        append("\nStatic covers from iTunes, Deezer and ")
-        link("Cover Art Archive", "https://coverartarchive.org")
-        append("\nDesigned by ")
+        append("Designed by ")
         link("vidalwannabe", "https://github.com/vidalwannabe")
         append("\nMade with Opus 5.5 and Neon 4")
     }
 }
+
+/** An artwork source listed in Settings > About > Credits. */
+private class Credit(val name: String, val provides: String, val url: String)
+
+/** Same order as the sources were listed in the About card. */
+private val CREDITS = listOf(
+    Credit("artwork.m8tec.top", "Animated artwork", "https://artwork.m8tec.top"),
+    Credit("covers.musichoarders.xyz", "Animated artwork", "https://covers.musichoarders.xyz"),
+    Credit("iTunes", "Static covers", "https://www.apple.com/itunes/"),
+    Credit("Deezer", "Static covers", "https://www.deezer.com"),
+    Credit("Cover Art Archive", "Static covers", "https://coverartarchive.org"),
+)

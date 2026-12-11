@@ -61,7 +61,7 @@ class CoverDownloadService : Service() {
         foreground = true
         if (wake == null) {
             wake = getSystemService(PowerManager::class.java)
-                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ArtworkFetcher:download")
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "CoverStudio:download")
                 .apply { setReferenceCounted(false); acquire(6 * 60 * 60 * 1000L) }
         }
         if (!isWorkActive() && pendingStarts.get() == 0) stopCleanly(startId)

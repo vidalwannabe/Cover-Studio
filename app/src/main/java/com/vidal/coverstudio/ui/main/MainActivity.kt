@@ -224,8 +224,9 @@ class MainActivity : ComponentActivity() {
 
         handledScanDoneId = ScanJob.state.value.done?.id ?: 0L
         appliedScanDoneId = handledScanDoneId
-        availabilityIntroDone = prefs.getBoolean(AvailabilityChecker.PREF_INTRO_DONE, false) ||
-            AnimatedAvailability.checkedCount > 0
+        // Only a started check or a swipe ends the intro. Albums looked up in the card or downloaded
+        // also count as checked, so the checked count can't stand in for it.
+        availabilityIntroDone = prefs.getBoolean(AvailabilityChecker.PREF_INTRO_DONE, false)
         handledRefined = ScanJob.state.value.refined
         missingPermission = folders.isNotEmpty() && !MediaPermissions.hasAudio(this)
         if (ScanJob.tracksSnapshot().isEmpty()) {
@@ -252,8 +253,7 @@ class MainActivity : ComponentActivity() {
             pinTopUntil = SystemClock.uptimeMillis() + 1500
             pinTopRequest++
         }
-        val introNow = prefs.getBoolean(AvailabilityChecker.PREF_INTRO_DONE, false) ||
-            AnimatedAvailability.checkedCount > 0
+        val introNow = prefs.getBoolean(AvailabilityChecker.PREF_INTRO_DONE, false)
         if (introNow != availabilityIntroDone) availabilityIntroDone = introNow
         val newByArtist = AppPrefs.groupByArtist(prefs)
         if (library.updateGroupByArtist(newByArtist)) {

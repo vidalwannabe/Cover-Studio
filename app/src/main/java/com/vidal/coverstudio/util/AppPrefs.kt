@@ -37,11 +37,6 @@ object AppPrefs {
     const val STATIC_FORMAT = "static_format"
     const val STATIC_CAA_PICK = "static_caa_pick"
 
-    /** Columns in the static cover grid of Browse (card and batch dock). */
-    const val BROWSE_GRID = "browse_grid"
-    const val BROWSE_GRID_MIN = 2
-    const val BROWSE_GRID_MAX = 6
-
     private val INVALID_FILE_CHARS = Regex("[/\\\\:*?\"<>|\\n\\r\\t\\u0000]")
     private val KNOWN_EXT_SUFFIX = Regex("\\.(mp4|webp|png|jpe?g)$", RegexOption.IGNORE_CASE)
 
@@ -71,9 +66,6 @@ object AppPrefs {
         StaticFormat.of(prefs.getString(STATIC_FORMAT, StaticFormat.PNG.key))
     /** Cover Art Archive in every static search (card and batch); off by default because it loads slowly. */
     fun staticCaaPick(prefs: SharedPreferences): Boolean = prefs.getBoolean(STATIC_CAA_PICK, false)
-
-    fun browseGrid(prefs: SharedPreferences): Int =
-        prefs.getInt(BROWSE_GRID, BROWSE_GRID_MIN).coerceIn(BROWSE_GRID_MIN, BROWSE_GRID_MAX)
 
     fun autoUpdate(prefs: SharedPreferences): Boolean = prefs.getBoolean(AUTO_UPDATE, false)
     fun groupByArtist(prefs: SharedPreferences): Boolean = prefs.getBoolean(GROUP_BY_ARTIST, false)

@@ -12,7 +12,7 @@ val keystoreProps = Properties().apply {
 }
 
 base {
-    archivesName.set("artwork_fetcher")
+    archivesName.set("cover_studio")
 }
 
 android {
@@ -26,7 +26,7 @@ android {
         targetSdk = 34
         versionCode = 1
         versionName = "1.0"
-        resValue("string", "app_name", "CoverSync")
+        resValue("string", "app_name", "Cover Studio")
     }
 
     signingConfigs {
