@@ -410,6 +410,7 @@ object CoverDownloadManager {
         qualityPref: AnimatedQualityPref,
         format: AnimatedFormat,
         preferTall: Boolean,
+        deep: Boolean,
         covers: CoverLoader,
         onAlbumUpdated: () -> Unit,
     ) {
@@ -427,7 +428,7 @@ object CoverDownloadManager {
             val lookup = if (AnimatedAvailability.isMissing(album)) {
                 ArtworkM8tecApi.Lookup.NotFound
             } else {
-                ArtworkM8tecApi.lookup(album.artistName, album.albumName, isCancelled = { flag.get() }, pace = pace)
+                ArtworkM8tecApi.lookup(album.artistName, album.albumName, deep = deep, isCancelled = { flag.get() }, pace = pace)
             }
             if (flag.get()) return@runBatch false
             if (lookup == ArtworkM8tecApi.Lookup.NotFound) AnimatedAvailability.markMissing(album)

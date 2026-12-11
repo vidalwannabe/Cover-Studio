@@ -52,14 +52,14 @@ class AlbumLibraryTest {
             assertEquals("Album Four", tree[2].row.tracks.first().albumName)
             assertEquals("Album One", tree[3].row.tracks.first().albumName)
 
-            // Filter.PARENTS order: ALL, ANIMATED_AVAILABLE, ANIMATED, STATIC, BOTH, ANIMATED_UNAVAILABLE
+            // Filter.PARENTS order: ALL, ANIMATED_AVAILABLE, ANIMATED, STATIC, BOTH, ANIMATED_NOT_FOUND
             assertEquals(6, counts.parentCounts.size)
             assertEquals(4, counts.parentCounts[0]) // All = 4
             assertEquals(1, counts.parentCounts[1]) // Available = 1 (staticAvail)
             assertEquals(2, counts.parentCounts[2]) // Animated = 2 (both, animOnly)
             assertEquals(2, counts.parentCounts[3]) // Static = 2 (both, staticAvail)
             assertEquals(1, counts.parentCounts[4]) // Both = 1 (both)
-            assertEquals(0, counts.parentCounts[5]) // Animated unavailable = 0
+            assertEquals(0, counts.parentCounts[5]) // Animation not found = 0
             assertEquals(listOf("mp4", "webp", "jpg", "png"), counts.formatChips.map { it.key })
 
             lib.setSort(Sort.ALBUM, asc = true)
@@ -160,7 +160,7 @@ class AlbumLibraryTest {
     }
 
     @Test
-    fun formatChipsStackOnAnimatedStaticAndUnavailable() {
+    fun formatChipsStackOnAnimatedStaticAndNotFound() {
         val uri = TestUri("content://test/tree")
         val bothMp4Jpg = Track(
             uri, "d1", "t1", "01.flac", "A  ·  Both Mp4 Jpg",
@@ -201,7 +201,7 @@ class AlbumLibraryTest {
             counts = lib.counts(tracks)
             assertEquals(1, counts.parentCounts[2]) // Animated with JPG: Both Mp4 Jpg
             assertEquals(2, counts.parentCounts[3]) // Static with JPG
-            assertEquals(0, counts.parentCounts[5]) // Animated unavailable with JPG
+            assertEquals(0, counts.parentCounts[5]) // Animation not found with JPG
 
             // Switching to another stackable parent keeps the format chips
             assertTrue(lib.setParentFilter(Filter.ANIMATED))
@@ -216,10 +216,10 @@ class AlbumLibraryTest {
             // A parent that doesn't stack clears them
             assertTrue(lib.setParentFilter(Filter.ANIMATED_AVAILABLE))
             assertTrue(lib.formatFilters.isEmpty())
-            assertTrue(lib.setParentFilter(Filter.ANIMATED_UNAVAILABLE))
+            assertTrue(lib.setParentFilter(Filter.ANIMATED_NOT_FOUND))
             assertEquals(listOf("Static Png"), shown())
             assertTrue(lib.toggleFormatFilter("png"))
-            assertEquals(Filter.ANIMATED_UNAVAILABLE, lib.parentFilter)
+            assertEquals(Filter.ANIMATED_NOT_FOUND, lib.parentFilter)
             assertEquals(listOf("Static Png"), shown())
         } finally {
             AnimatedAvailability.clear()

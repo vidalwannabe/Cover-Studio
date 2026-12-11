@@ -26,7 +26,7 @@ android {
         targetSdk = 34
         versionCode = 1
         versionName = "1.0"
-        resValue("string", "app_name", "Artwork Fetcher")
+        resValue("string", "app_name", "CoverSync")
     }
 
     signingConfigs {

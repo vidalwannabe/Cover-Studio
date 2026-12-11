@@ -17,7 +17,7 @@ import kotlinx.coroutines.flow.update
 /**
  * Remembers, across app restarts, what artwork.m8tec.top said about each album: it has animated
  * artwork ([available]) or it hasn't ([missing]). Albums in neither set haven't been checked.
- * Checked albums aren't searched again until the user erases this cache in Settings.
+ * Checked albums aren't searched again until the user resets this cache in Settings.
  * Also tracks the albums being checked right now (the spinning icon on the album row).
  */
 object AnimatedAvailability {

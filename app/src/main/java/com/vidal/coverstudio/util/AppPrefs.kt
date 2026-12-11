@@ -30,11 +30,17 @@ object AppPrefs {
     const val ANIM_QUALITY = "anim_quality"
     const val ANIM_FORMAT = "anim_format"
     const val ANIM_INTRO_DONE = "anim_check_intro_done"
+    const val ANIM_DEEP_SEARCH = "anim_deep_search"
 
     const val STATIC_NAME = "static_name"
     const val STATIC_QUALITY = "static_quality"
     const val STATIC_FORMAT = "static_format"
     const val STATIC_CAA_PICK = "static_caa_pick"
+
+    /** Columns in the static cover grid of Browse (card and batch dock). */
+    const val BROWSE_GRID = "browse_grid"
+    const val BROWSE_GRID_MIN = 2
+    const val BROWSE_GRID_MAX = 6
 
     private val INVALID_FILE_CHARS = Regex("[/\\\\:*?\"<>|\\n\\r\\t\\u0000]")
     private val KNOWN_EXT_SUFFIX = Regex("\\.(mp4|webp|png|jpe?g)$", RegexOption.IGNORE_CASE)
@@ -55,6 +61,8 @@ object AppPrefs {
         AnimatedQualityPref.of(prefs.getString(ANIM_QUALITY, AnimatedQualityPref.Q2160_HEVC.key))
     fun animFormat(prefs: SharedPreferences): AnimatedFormat =
         AnimatedFormat.of(prefs.getString(ANIM_FORMAT, AnimatedFormat.MP4.key))
+    /** Extra fallbacks in every animated artwork search (card, batch and check); off by default because it's slower. */
+    fun animDeepSearch(prefs: SharedPreferences): Boolean = prefs.getBoolean(ANIM_DEEP_SEARCH, false)
 
     fun staticName(prefs: SharedPreferences): String = sanitizeCoverName(prefs.getString(STATIC_NAME, DEFAULT_COVER_NAME))
     fun staticQuality(prefs: SharedPreferences): StaticQuality =
@@ -63,6 +71,9 @@ object AppPrefs {
         StaticFormat.of(prefs.getString(STATIC_FORMAT, StaticFormat.PNG.key))
     /** Cover Art Archive in every static search (card and batch); off by default because it loads slowly. */
     fun staticCaaPick(prefs: SharedPreferences): Boolean = prefs.getBoolean(STATIC_CAA_PICK, false)
+
+    fun browseGrid(prefs: SharedPreferences): Int =
+        prefs.getInt(BROWSE_GRID, BROWSE_GRID_MIN).coerceIn(BROWSE_GRID_MIN, BROWSE_GRID_MAX)
 
     fun autoUpdate(prefs: SharedPreferences): Boolean = prefs.getBoolean(AUTO_UPDATE, false)
     fun groupByArtist(prefs: SharedPreferences): Boolean = prefs.getBoolean(GROUP_BY_ARTIST, false)

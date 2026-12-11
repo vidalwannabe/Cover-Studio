@@ -168,9 +168,11 @@ internal fun BatchDownloadDock(
     val defStaticFormat = rememberPref(prefs) { AppPrefs.staticFormat(this) }
     // Settings > Static cover: Cover Art Archive on or off for every static search (more results, slower)
     val caaOnPick = rememberPref(prefs) { AppPrefs.staticCaaPick(this) }
+    // Settings > Deep search: extra fallbacks in the animated search (slower)
+    val deepSearch = rememberPref(prefs) { AppPrefs.animDeepSearch(this) }
 
     val missingAnimated by AnimatedAvailability.missing.collectAsState()
-    // Animated stays unavailable while every selected album is known to have no animated artwork
+    // Animated stays off while every selected album is marked "Animation not found"
     val animatedAllowed = selectedAlbums.isEmpty() || selectedAlbums.any { AnimatedAvailability.keyOf(it) !in missingAnimated }
     var coverMode by remember { mutableStateOf(BatchCoverMode.ANIMATED) }
     LaunchedEffect(selectedAlbums.isEmpty()) { if (selectedAlbums.isEmpty()) coverMode = BatchCoverMode.ANIMATED }
@@ -198,6 +200,7 @@ internal fun BatchDownloadDock(
                 qualityPref = animQuality,
                 format = animFormat,
                 preferTall = animTall,
+                deep = deepSearch,
                 covers = covers,
                 onAlbumUpdated = onAlbumUpdated,
             )

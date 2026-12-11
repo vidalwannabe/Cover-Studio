@@ -130,7 +130,7 @@ class AlbumLibrary {
     }
 
     /**
-     * Parent chips apply one at a time. A stackable parent (Animated, Static, Both, Animated unavailable)
+     * Parent chips apply one at a time. A stackable parent (Animated, Static, Both, Animation not found)
      * keeps the format chips; the others clear them. [keepFormats] keeps them anyway, for when a
      * stackable parent is turned off.
      */
@@ -479,12 +479,12 @@ class Filter(
             hasAnimated(it) && hasStatic(it)
         }
         /** Albums checked on artwork.m8tec.top with no animated artwork there. */
-        val ANIMATED_UNAVAILABLE = Filter("unavailable", "Animated unavailable", stackable = true, trailing = true) { tracks ->
+        val ANIMATED_NOT_FOUND = Filter("unavailable", "Animation not found", stackable = true, trailing = true) { tracks ->
             !hasAnimated(tracks) && animStatus(tracks) == false
         }
 
-        // Both sits right after Static; Animated unavailable is trailing, so it still closes the row
-        val PARENTS = listOf(ALL, ANIMATED_AVAILABLE, ANIMATED, STATIC, BOTH, ANIMATED_UNAVAILABLE)
+        // Both sits right after Static; Animation not found is trailing, so it still closes the row
+        val PARENTS = listOf(ALL, ANIMATED_AVAILABLE, ANIMATED, STATIC, BOTH, ANIMATED_NOT_FOUND)
 
         /** Cover file formats saved for the album, animated and static. */
         fun formatsOf(tracks: List<Track>): Set<String> = buildSet {
@@ -498,7 +498,7 @@ class Filter(
             tracks.any { it.animatedCoverFormat == formatKey || it.staticCoverFormat == formatKey }
 
         /** Keys of the chips that depend on [AnimatedAvailability], refreshed when it changes. */
-        val AVAILABILITY_KEYS = setOf(ANIMATED_AVAILABLE.key, ANIMATED_UNAVAILABLE.key)
+        val AVAILABILITY_KEYS = setOf(ANIMATED_AVAILABLE.key, ANIMATED_NOT_FOUND.key)
 
         private val FORMAT_ORDER = listOf("mp4", "webp", "jpg", "png")
 

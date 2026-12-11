@@ -138,11 +138,16 @@ object ArtworkM8tecApi {
         return true
     }
 
+    /**
+     * Searches `/search` with the tagged and the cleaned names. With [deep] on, a genuine miss also
+     * tries the iTunes canonical names and up to 4 Apple Music edition URLs on `/url`.
+     */
     private fun <T> forEachSearchHit(
         artist: String,
         album: String,
         pace: (() -> Boolean) -> Unit,
         isCancelled: () -> Boolean,
+        deep: Boolean,
         handle: (QueryResponse.Json) -> T?,
     ): SearchOutcome<T> {
         val tried = buildAttempts(artist, album)
@@ -165,10 +170,10 @@ object ArtworkM8tecApi {
             if (rateLimited) return SearchOutcome.RateLimited
             if (value != null) return SearchOutcome.Hit(value)
         }
-        // Collab/multi-artist albums and alternate editions (e.g. Expanded Edition) can miss `/search` on
-        // artwork.m8tec.top: retry `/search` with canonical iTunes artist/album once, then probe
+        // Deep search: collab/multi-artist albums and alternate editions (e.g. Expanded Edition) can miss
+        // `/search` on artwork.m8tec.top: retry `/search` with canonical iTunes artist/album once, then probe
         // ranked Apple Music edition URLs via `/api/v1/artwork/url` on genuine 404 misses.
-        if (!failed && !isCancelled()) {
+        if (deep && !failed && !isCancelled()) {
             val search = runCatching {
                 StaticCoverApi.searchItunesSearchLookup(artist, album, isCancelled)
             }.getOrDefault(ItunesSearchLookup(emptyList(), null))
@@ -206,17 +211,18 @@ object ArtworkM8tecApi {
     }
 
     /**
-     * Only asks whether the album has animated artwork: up to two `/search` attempts, plus iTunes
-     * canonical retry and Apple Music edition `/url` fallback on genuine misses, without loading HLS playlists.
-     * [pace] runs before each m8tec request.
+     * Only asks whether the album has animated artwork: up to two `/search` attempts, plus with [deep]
+     * the iTunes canonical retry and Apple Music edition `/url` fallback on genuine misses, without
+     * loading HLS playlists. [pace] runs before each m8tec request.
      */
     fun checkAvailability(
         artist: String,
         album: String,
         pace: (() -> Boolean) -> Unit,
+        deep: Boolean,
         isCancelled: () -> Boolean = { false },
     ): Availability = when (
-        val outcome = forEachSearchHit(artist, album, pace, isCancelled) { res ->
+        val outcome = forEachSearchHit(artist, album, pace, isCancelled, deep) { res ->
             val hasUrl = !res.json.optNonBlank("url").isNullOrBlank() || !res.json.optNonBlank("url_tall").isNullOrBlank()
             if (hasUrl) Availability.AVAILABLE else null
         }
@@ -227,14 +233,18 @@ object ArtworkM8tecApi {
         SearchOutcome.NotFound -> Availability.MISSING
     }
 
-    /** [pace] runs before each m8tec search request; long runs pass a shared [Net.pacer]. */
+    /**
+     * [pace] runs before each m8tec search request; long runs pass a shared [Net.pacer].
+     * [deep] adds the iTunes and Apple Music edition fallbacks (Settings > Deep search).
+     */
     fun lookup(
         artist: String,
         album: String,
+        deep: Boolean,
         isCancelled: () -> Boolean = { false },
         pace: (() -> Boolean) -> Unit = {},
     ): Lookup = when (
-        val outcome = forEachSearchHit(artist, album, pace, isCancelled) { res ->
+        val outcome = forEachSearchHit(artist, album, pace, isCancelled, deep) { res ->
             val json = res.json
             val square = json.optNonBlank("url")
             val tall = json.optNonBlank("url_tall")

@@ -1,7 +1,6 @@
 package com.vidal.coverstudio.ui.main
 
 import android.view.HapticFeedbackConstants
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
@@ -19,15 +18,12 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -51,19 +47,15 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
@@ -71,10 +63,9 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
@@ -84,6 +75,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
@@ -97,9 +89,10 @@ import com.vidal.coverstudio.ui.theme.AppMotion
 import com.vidal.coverstudio.ui.theme.LocalAppFonts
 import com.vidal.coverstudio.ui.theme.LocalAppSurfaces
 import java.text.NumberFormat
+import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun PinnedLibraryHeader(
     showLibraryControls: Boolean,
@@ -124,20 +117,33 @@ internal fun PinnedLibraryHeader(
     onQueryChange: (String) -> Unit,
     onSearchBoundsChanged: (Rect) -> Unit,
     onSearchFocusChanged: (Boolean) -> Unit,
-    /** False while the album card or a selection takes the back gesture first. */
-    canCloseSearchOnBack: Boolean,
     onPickSort: (Sort, Boolean) -> Unit,
     onToggleParent: (Filter) -> Unit,
     onToggleFormat: (String) -> Unit,
     onToggleMissing: () -> Unit,
     onMeasuredHeight: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    /** How far the list has scrolled from its top, in px; drives the header's collapse. */
+    scrollPx: () -> Int = { 0 },
 ) {
     val colors = MaterialTheme.colorScheme
     val surfaces = LocalAppSurfaces.current
     val view = LocalView.current
     val motion = MaterialTheme.motionScheme
     val scope = rememberCoroutineScope()
+
+    // Collapse on scroll, 1:1 with the list: the title row leaves upward and fades while the menu
+    // button stays where it is; the search bar rises until it lines up with the button, narrowing
+    // from the right on the way. Everything reads the collapse in the layout and draw phases, so
+    // scrolling doesn't recompose the header.
+    // titleRow, in px: [0] how far the header collapses, [1] how much of the title row is cut now,
+    // [2] the title row's full height
+    val titleRow = remember { intArrayOf(0, 0, 0) }
+    var searchHeightPx by remember { mutableIntStateOf(0) }
+    val collapse: () -> Float = {
+        val range = titleRow[0]
+        if (!showLibraryControls || range <= 0) 0f else (scrollPx().toFloat() / range).coerceIn(0f, 1f)
+    }
 
     // Rescan icon spin, as in TTML Studio: one turn a second while scanning, finishes the turn
     // with a spring when it stops, and one turn on tap
@@ -157,141 +163,150 @@ internal fun PinnedLibraryHeader(
         }
     }
 
-    // The search field stays hidden until Search is picked in the menu. It hides again once it
-    // loses focus while empty; with text in it, it stays until cleared.
-    var searchOpen by rememberSaveable { mutableStateOf(false) }
-    var searchFocusedNow by remember { mutableStateOf(false) }
-    var focusSearchTick by remember { mutableIntStateOf(0) }
-    val hasQuery by remember { derivedStateOf { query().isNotEmpty() } }
-    val searchFocus = remember { FocusRequester() }
-    val keyboard = LocalSoftwareKeyboardController.current
-    LaunchedEffect(hasQuery) { if (!hasQuery && !searchFocusedNow) searchOpen = false }
-    LaunchedEffect(focusSearchTick) {
-        if (focusSearchTick > 0) {
-            withFrameNanos { }
-            runCatching { searchFocus.requestFocus() }
-            keyboard?.show()
-        }
-    }
-    // Back with the keyboard open only closes the keyboard (the keyboard takes the gesture);
-    // the next back hides the search and clears its text, so the whole list comes back
-    val focusManager = LocalFocusManager.current
-    val imeVisible = WindowInsets.isImeVisible
-    BackHandler(enabled = canCloseSearchOnBack && (searchOpen || hasQuery) && !imeVisible) {
-        focusManager.clearFocus(force = true)
-        searchOpen = false
-        if (query().isNotEmpty()) onQueryChange("")
-    }
-
-    Column(
+    Box(
         modifier
             .fillMaxWidth()
-            .onSizeChanged { onMeasuredHeight(it.height) }
+            // The list keeps the expanded height as its top padding, so it doesn't jump while the
+            // header collapses: its first row stays right below the header until the title is gone
+            .onSizeChanged { onMeasuredHeight(it.height + titleRow[1]) }
             .background(surfaces.screen)
             .pointerInput(Unit) {}
             .statusBarsPadding(),
     ) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            val tightLineHeight = LineHeightStyle(
-                alignment = LineHeightStyle.Alignment.Proportional,
-                trim = LineHeightStyle.Trim.Both,
-            )
-            // Name only, no logo; upright and as large as the row allows up to 26 sp
-            BasicText(
-                "Artwork Fetcher",
-                style = MaterialTheme.typography.displaySmallEmphasized.copy(
-                    fontFamily = LocalAppFonts.current.display,
-                    color = colors.onSurface,
-                    letterSpacing = (-0.01).em,
-                    lineHeight = 1.0.em,
-                    platformStyle = PlatformTextStyle(includeFontPadding = false),
-                    lineHeightStyle = tightLineHeight,
-                ),
-                maxLines = 1,
-                autoSize = TextAutoSize.StepBased(minFontSize = 18.sp, maxFontSize = 26.sp, stepSize = 0.5.sp),
-                modifier = Modifier.weight(1f),
-            )
-            Spacer(Modifier.width(10.dp))
-            HeaderMenuButton(
-                hasFolders = hasFolders,
-                scanning = scanning,
-                spinDegrees = { spinAngle.value },
-                sort = sort,
-                ascending = ascending,
-                byTags = byTags,
-                onSearch = {
-                    searchOpen = true
-                    focusSearchTick++
-                },
-                onPickSort = onPickSort,
-                onRescan = {
-                    view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                    if (!scanning) {
-                        scope.launch { spinAngle.animateTo(spinAngle.value + 360f, motion.defaultSpatialSpec()) }
-                        onRescan()
+        Column(Modifier.fillMaxWidth()) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clipToBounds()
+                    .layout { measurable, constraints ->
+                        val placeable = measurable.measure(constraints)
+                        val full = placeable.height
+                        // Collapsed, what's left of the row puts the search bar (8 dp below it)
+                        // centered on the menu button, which stays at 12 dp from the top
+                        val searchH = if (searchHeightPx > 0) searchHeightPx.toFloat() else MENU_BUTTON_SIZE.toPx()
+                        val minShown = (MENU_BUTTON_TOP.toPx() + (MENU_BUTTON_SIZE.toPx() - searchH) / 2f - SEARCH_TOP_GAP.toPx())
+                            .coerceIn(0f, full.toFloat())
+                        titleRow[0] = full - minShown.roundToInt()
+                        titleRow[2] = full
+                        val shown = full - (titleRow[0] * collapse()).roundToInt()
+                        titleRow[1] = full - shown
+                        layout(placeable.width, shown) { placeable.placeRelative(0, shown - full) }
                     }
-                },
-                onOpenSettings = onOpenSettings,
-            )
-        }
+                    .graphicsLayer { alpha = (1f - collapse() * 1.5f).coerceIn(0f, 1f) }
+                    .padding(start = 16.dp, top = MENU_BUTTON_TOP, end = 16.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val tightLineHeight = LineHeightStyle(
+                    alignment = LineHeightStyle.Alignment.Proportional,
+                    trim = LineHeightStyle.Trim.Both,
+                )
+                // Name only, no logo; upright and 30 sp like the Settings titles, smaller only if the row is short
+                BasicText(
+                    "CoverSync",
+                    style = MaterialTheme.typography.displaySmallEmphasized.copy(
+                        fontFamily = LocalAppFonts.current.display,
+                        color = colors.onSurface,
+                        letterSpacing = (-0.01).em,
+                        lineHeight = 1.0.em,
+                        platformStyle = PlatformTextStyle(includeFontPadding = false),
+                        lineHeightStyle = tightLineHeight,
+                    ),
+                    maxLines = 1,
+                    autoSize = TextAutoSize.StepBased(minFontSize = 18.sp, maxFontSize = 30.sp, stepSize = 0.5.sp),
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(10.dp))
+                // Room for the menu button, drawn above the header so the search bar can rise beside it
+                Spacer(Modifier.size(MENU_BUTTON_SIZE))
+            }
 
-        AnimatedVisibility(
-            visible = showLibraryControls,
-            enter = expandVertically(AppMotion.ChipRowSpec, expandFrom = Alignment.Top) + fadeIn(tween(180)),
-            exit = shrinkVertically(AppMotion.ChipRowSpec, shrinkTowards = Alignment.Top) + fadeOut(tween(120)),
-        ) {
-            Column(Modifier.fillMaxWidth()) {
-                AnimatedVisibility(
-                    visible = searchOpen || hasQuery,
-                    enter = expandVertically(AppMotion.ChipRowSpec, expandFrom = Alignment.Top) + fadeIn(tween(120)),
-                    exit = shrinkVertically(AppMotion.ChipRowSpec, shrinkTowards = Alignment.Top) + fadeOut(tween(90)),
-                ) {
-                    SearchBarField(
-                        query = query,
-                        onQueryChange = onQueryChange,
-                        onSearchBoundsChanged = onSearchBoundsChanged,
-                        onSearchFocusChanged = { focused ->
-                            val lost = searchFocusedNow && !focused
-                            searchFocusedNow = focused
-                            if (lost && query().isEmpty()) searchOpen = false
-                            onSearchFocusChanged(focused)
-                        },
-                        focusRequester = searchFocus,
-                        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, top = 8.dp, end = 16.dp),
+            AnimatedVisibility(
+                visible = showLibraryControls,
+                enter = expandVertically(AppMotion.ChipRowSpec, expandFrom = Alignment.Top) + fadeIn(tween(180)),
+                exit = shrinkVertically(AppMotion.ChipRowSpec, shrinkTowards = Alignment.Top) + fadeOut(tween(120)),
+            ) {
+                Column(Modifier.fillMaxWidth()) {
+                    // Always shown above the chips, together with them
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 16.dp, top = SEARCH_TOP_GAP, end = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SearchBarField(
+                            query = query,
+                            onQueryChange = onQueryChange,
+                            onSearchBoundsChanged = onSearchBoundsChanged,
+                            onSearchFocusChanged = onSearchFocusChanged,
+                            modifier = Modifier.weight(1f).onSizeChanged { searchHeightPx = it.height },
+                        )
+                        // The room the bar gives up for the menu button. It's all given up by the time
+                        // the bar's top reaches the button's bottom, so the button never covers the bar
+                        Spacer(
+                            Modifier.layout { measurable, _ ->
+                                val range = titleRow[0]
+                                val meetAt = if (range > 0) {
+                                    (titleRow[2] + SEARCH_TOP_GAP.toPx() - (MENU_BUTTON_TOP + MENU_BUTTON_SIZE).toPx()) / range
+                                } else {
+                                    0f
+                                }
+                                val c = collapse()
+                                val t = if (meetAt > 0f) (c / meetAt).coerceIn(0f, 1f) else if (c > 0f) 1f else 0f
+                                val w = ((MENU_BUTTON_SIZE + 8.dp).toPx() * t).roundToInt()
+                                val placeable = measurable.measure(Constraints.fixed(w, 0))
+                                layout(w, 0) { placeable.placeRelative(0, 0) }
+                            },
+                        )
+                    }
+
+                    FilterChipRows(
+                        parents = parents,
+                        parentCounts = parentCounts,
+                        selectedParent = selectedParent,
+                        formatChips = formatChips,
+                        selectedFormats = selectedFormats,
+                        missing = missing,
+                        missingCount = missingCount,
+                        searching = searching,
+                        fadeCountsTrigger = fadeCountsTrigger,
+                        nf = nf,
+                        onToggleParent = onToggleParent,
+                        onToggleFormat = onToggleFormat,
+                        onToggleMissing = onToggleMissing,
                     )
                 }
-
-                FilterChipRows(
-                    parents = parents,
-                    parentCounts = parentCounts,
-                    selectedParent = selectedParent,
-                    formatChips = formatChips,
-                    selectedFormats = selectedFormats,
-                    missing = missing,
-                    missingCount = missingCount,
-                    searching = searching,
-                    fadeCountsTrigger = fadeCountsTrigger,
-                    nf = nf,
-                    onToggleParent = onToggleParent,
-                    onToggleFormat = onToggleFormat,
-                    onToggleMissing = onToggleMissing,
-                )
             }
         }
+        // Fixed in place: in the title row when expanded, beside the search bar when collapsed
+        HeaderMenuButton(
+            hasFolders = hasFolders,
+            scanning = scanning,
+            spinDegrees = { spinAngle.value },
+            sort = sort,
+            ascending = ascending,
+            byTags = byTags,
+            onPickSort = onPickSort,
+            onRescan = {
+                view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                if (!scanning) {
+                    scope.launch { spinAngle.animateTo(spinAngle.value + 360f, motion.defaultSpatialSpec()) }
+                    onRescan()
+                }
+            },
+            onOpenSettings = onOpenSettings,
+            modifier = Modifier.align(Alignment.TopEnd).padding(top = MENU_BUTTON_TOP, end = 16.dp),
+        )
     }
 }
+
+private val MENU_BUTTON_SIZE = 48.dp
+private val MENU_BUTTON_TOP = 12.dp
+private val SEARCH_TOP_GAP = 8.dp
 
 private enum class HeaderMenuPage { MAIN, SORT }
 
 /**
- * Round menu button of the header (three bars) with Search, Sort by, Scan and Settings. While the
+ * Round menu button of the header (three bars) with Sort by, Scan and Settings. While the
  * library scans, the button shows only the spinning rescan icon instead.
- * Without music folders there is nothing to search, sort or scan, so it opens Settings directly.
+ * Without music folders there is nothing to sort or scan, so it opens Settings directly.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -302,10 +317,10 @@ private fun HeaderMenuButton(
     sort: Sort,
     ascending: Boolean,
     byTags: Boolean,
-    onSearch: () -> Unit,
     onPickSort: (Sort, Boolean) -> Unit,
     onRescan: () -> Unit,
     onOpenSettings: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
     val surfaces = LocalAppSurfaces.current
@@ -317,7 +332,7 @@ private fun HeaderMenuButton(
         scanning -> "Scanning library, menu"
         else -> "Menu"
     }
-    Box {
+    Box(modifier) {
         Surface(
             onClick = {
                 view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
@@ -332,7 +347,7 @@ private fun HeaderMenuButton(
             color = colors.tertiaryContainer,
             contentColor = colors.onTertiaryContainer,
             modifier = Modifier
-                .size(48.dp)
+                .size(MENU_BUTTON_SIZE)
                 .semantics { contentDescription = buttonDesc },
         ) {
             Box(contentAlignment = Alignment.Center) {
@@ -370,11 +385,6 @@ private fun HeaderMenuButton(
                 Column(pageWidth) {
                     when (shownPage) {
                         HeaderMenuPage.MAIN -> {
-                            HeaderMenuItem("Search", R.drawable.ic_search) {
-                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                open = false
-                                onSearch()
-                            }
                             HeaderMenuItem("Sort by", R.drawable.ic_sort, trailingIconRes = R.drawable.ic_chevron_right) {
                                 view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                                 page = HeaderMenuPage.SORT
@@ -446,7 +456,6 @@ private fun SearchBarField(
     onQueryChange: (String) -> Unit,
     onSearchBoundsChanged: (Rect) -> Unit,
     onSearchFocusChanged: (Boolean) -> Unit,
-    focusRequester: FocusRequester,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -482,7 +491,6 @@ private fun SearchBarField(
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .focusRequester(focusRequester)
                         .onFocusChanged { onSearchFocusChanged(it.isFocused) },
                 )
             }

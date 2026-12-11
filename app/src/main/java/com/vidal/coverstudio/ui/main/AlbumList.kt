@@ -1,19 +1,24 @@
 package com.vidal.coverstudio.ui.main
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
 import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
@@ -48,6 +53,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -60,6 +66,8 @@ import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -77,11 +85,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import com.vidal.coverstudio.cover.AnimatedAvailability
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
@@ -92,9 +95,11 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -103,6 +108,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vidal.coverstudio.R
+import com.vidal.coverstudio.cover.AnimatedAvailability
 import com.vidal.coverstudio.cover.AvailabilityChecker
 import com.vidal.coverstudio.cover.CoverLoader
 import com.vidal.coverstudio.model.AlbumItem
@@ -116,8 +122,11 @@ import com.vidal.coverstudio.ui.theme.LocalAppSurfaces
 import com.vidal.coverstudio.ui.theme.LocalAppTones
 import com.vidal.coverstudio.ui.theme.animatedGroupShapes
 import com.vidal.coverstudio.ui.theme.groupItemColors
+import com.vidal.coverstudio.ui.theme.groupItemShapes
 import com.vidal.coverstudio.ui.theme.plural
 import com.vidal.coverstudio.ui.theme.rememberLastWhile
+import com.vidal.coverstudio.util.AppPrefs
+import com.vidal.coverstudio.util.rememberPref
 import java.text.NumberFormat
 import kotlin.math.abs
 import kotlin.math.exp
@@ -880,10 +889,10 @@ private fun AlbumRow(
                             CoverBadge("No cover", surfaces.inset, colors.onSurfaceVariant)
                         }
                         if (animStatus == true && !hasAnim) {
-                            CoverBadge("Animated available", tones.yellowContainer, tones.yellow)
+                            CoverBadge("Animation available", tones.yellowContainer, tones.yellow)
                         }
                         if (animStatus == false && !hasAnim) {
-                            CoverBadge("Animated unavailable", tones.pinkContainer, tones.pink)
+                            CoverBadge("Animation not found", tones.pinkContainer, tones.pink)
                         }
                     }
                 }
@@ -1062,16 +1071,7 @@ private fun FastScrollbar(
     var trackHeightPx by remember { mutableFloatStateOf(0f) }
     var lastLetter by remember { mutableStateOf<String?>(null) }
 
-    var visible by remember { mutableStateOf(false) }
-    LaunchedEffect(listState.isScrollInProgress, dragging) {
-        if (listState.isScrollInProgress || dragging) {
-            visible = true
-        } else if (visible) {
-            delay(1400L)
-            visible = false
-        }
-    }
-    val barAlphaState = animateFloatAsState(if (visible || dragging) 1f else 0f, tween(220), label = "scrollbar alpha")
+    // Always on screen while the list can scroll; dragging only widens it and turns it primary
     val thumbW by animateDpAsState(if (dragging) 7.dp else 4.dp, tween(140), label = "scrollbar width")
     val thumbColor by animateColorAsState(if (dragging) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.45f), tween(140), label = "scrollbar color")
 
@@ -1174,19 +1174,15 @@ private fun FastScrollbar(
                     }
                 },
         ) {
-            val showBar by remember { derivedStateOf { visible || dragging || barAlphaState.value > 0.005f } }
-            if (showBar) {
-                Box(
-                    Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(end = 3.dp)
-                        .offset { IntOffset(0, thumbTopPx.roundToInt()) }
-                        .width(thumbW)
-                        .height(48.dp)
-                        .graphicsLayer { alpha = barAlphaState.value }
-                        .background(thumbColor, CircleShape),
-                )
-            }
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(end = 3.dp)
+                    .offset { IntOffset(0, thumbTopPx.roundToInt()) }
+                    .width(thumbW)
+                    .height(48.dp)
+                    .background(thumbColor, CircleShape),
+            )
         }
     }
 }
@@ -1260,11 +1256,13 @@ private fun AvailabilityCheckCard(
     val offsetX = remember { Animatable(0f) }
     var cardWidthPx by remember { mutableFloatStateOf(0f) }
     var dismissed by remember { mutableStateOf(false) }
+    // Same setting as Settings > Downloads > Deep search
+    val ctx = LocalContext.current
+    val prefs = remember(ctx) { ctx.getSharedPreferences(AppPrefs.PREFS_NAME, Context.MODE_PRIVATE) }
+    val deepSearch = rememberPref(prefs) { AppPrefs.animDeepSearch(this) }
 
-    Surface(
-        shape = RoundedCornerShape(24.dp),
-        color = colors.primaryContainer,
-        contentColor = colors.onPrimaryContainer,
+    // Two cards in one group (album count on top, Deep search and the check below); they swipe away together
+    Column(
         modifier = modifier
             .fillMaxWidth()
             .onSizeChanged { cardWidthPx = it.width.toFloat() }
@@ -1300,58 +1298,86 @@ private fun AvailabilityCheckCard(
                     }
                 },
             ),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        Column(Modifier.fillMaxWidth().padding(16.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-                Box(
-                    Modifier.size(40.dp).background(colors.onPrimaryContainer.copy(alpha = 0.12f), CircleShape),
-                    contentAlignment = Alignment.Center,
+        Surface(
+            shape = groupItemShapes(0, 2).shape,
+            color = colors.primaryContainer,
+            contentColor = colors.onPrimaryContainer,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                nf.plural(totalAlbumCount, "album", "albums") + " found",
+                style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold),
+                color = colors.onPrimaryContainer,
+                modifier = Modifier.padding(16.dp),
+            )
+        }
+        Surface(
+            shape = groupItemShapes(1, 2).shape,
+            color = colors.primaryContainer,
+            contentColor = colors.onPrimaryContainer,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(Modifier.fillMaxWidth().padding(start = 16.dp, top = 10.dp, end = 16.dp, bottom = 16.dp)) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .toggleable(value = deepSearch, enabled = !checking && !dismissed, role = Role.Switch) { on ->
+                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                            prefs.edit().putBoolean(AppPrefs.ANIM_DEEP_SEARCH, on).apply()
+                        }
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        painterResource(R.drawable.ic_search),
-                        contentDescription = null,
-                        tint = colors.onPrimaryContainer,
-                        modifier = Modifier.size(20.dp),
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "Deep search",
+                            style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
+                            color = colors.onPrimaryContainer,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            AvailabilityChecker.DEEP_SEARCH_SUBTITLE,
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp),
+                            color = colors.onPrimaryContainer.copy(alpha = 0.82f),
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Switch(
+                        checked = deepSearch,
+                        onCheckedChange = null,
+                        enabled = !checking && !dismissed,
+                        thumbContent = if (deepSearch) {
+                            { Icon(painterResource(R.drawable.ic_check), contentDescription = null, modifier = Modifier.size(SwitchDefaults.IconSize)) }
+                        } else null,
                     )
                 }
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
+                Spacer(Modifier.height(8.dp))
+                Button(
+                    onClick = {
+                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        onStartCheck()
+                    },
+                    enabled = !checking && !dismissed,
+                    shapes = ButtonDefaults.shapes(shape = CircleShape),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.primary,
+                        contentColor = colors.onPrimary,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 18.dp),
+                    modifier = Modifier.fillMaxWidth().height(44.dp),
+                ) {
+                    Icon(painterResource(R.drawable.ic_search), contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
                     Text(
-                        nf.plural(totalAlbumCount, "album", "albums") + " found",
-                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold),
-                        color = colors.onPrimaryContainer,
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        AvailabilityChecker.INTRO,
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp),
-                        color = colors.onPrimaryContainer.copy(alpha = 0.82f),
+                        if (checking) "Checking availability…" else "Check animated artwork availability",
+                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-            }
-            Spacer(Modifier.height(12.dp))
-            Button(
-                onClick = {
-                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                    onStartCheck()
-                },
-                enabled = !checking && !dismissed,
-                shapes = ButtonDefaults.shapes(shape = CircleShape),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.primary,
-                    contentColor = colors.onPrimary,
-                ),
-                contentPadding = PaddingValues(horizontal = 18.dp),
-                modifier = Modifier.fillMaxWidth().height(44.dp),
-            ) {
-                Icon(painterResource(R.drawable.ic_search), contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    if (checking) "Checking availability…" else "Check animated artwork availability",
-                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
             }
         }
     }

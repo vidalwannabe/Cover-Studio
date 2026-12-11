@@ -63,10 +63,10 @@ import com.vidal.coverstudio.ui.theme.rememberLastWhile
 import java.text.NumberFormat
 
 /**
- * Home page filter chips. Parent chips (All, Available, Animated, Static, and Animated unavailable
+ * Home page filter chips. Parent chips (All, Available, Animated, Static, and Animation not found
  * at the end of the row) apply one at a time. Format chips sit beside them and, when tapped, move
  * down to the row below, where they narrow together: the list shows albums with every chosen
- * format. Format chips stack on Animated, Static and Animated unavailable, which stay picked.
+ * format. Format chips stack on Animated, Static and Animation not found, which stay picked.
  * Same motion as TTML Studio: the chip shrinks out of the top row while the bottom row expands,
  * and tapping it again sends it back up.
  */
@@ -185,7 +185,7 @@ internal fun FilterChipRows(
                             }
                         }
                     }
-                    // Trailing parents (Animated unavailable) close the row, after every format chip
+                    // Trailing parents (Animation not found) close the row, after every format chip
                     parentChips(true)
                 }
             }

@@ -135,7 +135,6 @@ class MainActivity : ComponentActivity() {
     private var fadeCountsTrigger by mutableIntStateOf(0)
     private var renderTick by mutableLongStateOf(0L)
     private var listResetTick by mutableLongStateOf(0L)
-    private var chipScrollResetTick by mutableIntStateOf(0)
     private var listStateGen = 0L
     private var handledScanDoneId = 0L
     private var appliedScanDoneId by mutableLongStateOf(0L)
@@ -164,9 +163,10 @@ class MainActivity : ComponentActivity() {
         if (MediaPermissions.hasAudio(this)) {
             missingPermission = false
             rescan()
+            requestNotificationsIfNeeded()
         } else {
             missingPermission = true
-            mediaPermissions.launch(MediaPermissions.allScanPermissions())
+            mediaPermissions.launch(scanAndNotificationPermissions())
         }
     }
 
@@ -183,11 +183,20 @@ class MainActivity : ComponentActivity() {
 
     private val notificationsPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
+    private fun needsNotificationPermission(): Boolean =
+        Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+
     private fun requestNotificationsIfNeeded() {
-        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            notificationsPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
+        if (needsNotificationPermission()) notificationsPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
+
+    /** Media permissions for the scan, followed by notifications when they aren't granted yet. */
+    private fun scanAndNotificationPermissions(): Array<String> =
+        if (needsNotificationPermission()) {
+            MediaPermissions.allScanPermissions() + Manifest.permission.POST_NOTIFICATIONS
+        } else {
+            MediaPermissions.allScanPermissions()
+        }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -225,7 +234,7 @@ class MainActivity : ComponentActivity() {
             syncTracksFromJob()
         }
         if (folders.isNotEmpty() && !MediaPermissions.hasAudio(this) && !prefs.getBoolean(AppPrefs.MEDIA_PERM_ASKED, false)) {
-            mediaPermissions.launch(MediaPermissions.allScanPermissions())
+            mediaPermissions.launch(scanAndNotificationPermissions())
         }
 
         setContent {
@@ -480,10 +489,21 @@ class MainActivity : ComponentActivity() {
         selectedParentFilter = library.parentFilter
         selectedFormatFilters = library.formatFilters
         missingFilter = library.missing
+        // Back to the top in the same frame as the new list (see jumpListToTop)
+        jumpListToTop()
         rebuildList()
         recountChips()
         listResetTick++
-        chipScrollResetTick++
+    }
+
+    /**
+     * Puts the list back at its top on the next layout, the one that shows the new rows. Scrolling
+     * after the change instead shows one frame where the list follows its old first row to wherever
+     * that row moved (often mid-list) before it jumps up: the screen flashes, and the header
+     * collapses and opens again.
+     */
+    private fun jumpListToTop() {
+        listStateRef?.requestScrollToItem(0)
     }
 
     private fun toggleParentFilter(f: Filter) {
@@ -606,19 +626,15 @@ class MainActivity : ComponentActivity() {
                             library.buildTreeAndCounts(snapTracks, Filter.PARENTS)
                         }
                     }
+                    listState.requestScrollToItem(0)
                     tree = result.first
                     applyCounts(result.second)
                     searching = library.query.isNotEmpty()
                     listResetTick++
-                    listState.scrollToItem(0)
                 }
         }
 
         val checkState by AvailabilityChecker.state.collectAsStateWithLifecycle()
-
-        LaunchedEffect(chipScrollResetTick) {
-            if (chipScrollResetTick > 0) listState.scrollToItem(0)
-        }
 
         LaunchedEffect(checkState.running) {
             if (checkState.running) {
@@ -627,7 +643,7 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        // Availability chips ("Animated available") and their counts follow the availability cache;
+        // Availability chips ("Animation available") and their counts follow the availability cache;
         // at most one refresh a second while a background check runs
         LaunchedEffect(Unit) {
             AnimatedAvailability.version.drop(1).conflate().collect {
@@ -783,7 +799,6 @@ class MainActivity : ComponentActivity() {
                 },
                 onSearchBoundsChanged = { searchBounds = it },
                 onSearchFocusChanged = { searchFocused = it },
-                canCloseSearchOnBack = selectedAlbum == null && selectedAlbumKeys.isEmpty(),
                 onPickSort = { s, asc ->
                     val nextSort = if (s == library.effectiveSort && asc != sortAsc) currentSort else s
                     if (library.setSort(nextSort, asc)) {
@@ -791,10 +806,10 @@ class MainActivity : ComponentActivity() {
                         currentSort = nextSort
                         sortAsc = asc
                         prefs.edit().putString(AppPrefs.SORT, nextSort.key).putBoolean(AppPrefs.SORT_ASC, asc).apply()
+                        // Same jump to the top as a chip change, in the same frame as the new order
+                        jumpListToTop()
                         rebuildList()
                         listResetTick++
-                        // Same jump to the top as a chip change
-                        chipScrollResetTick++
                     }
                 },
                 onToggleParent = { toggleParentFilter(it) },
@@ -802,6 +817,8 @@ class MainActivity : ComponentActivity() {
                 onToggleMissing = { toggleMissingFilter() },
                 onMeasuredHeight = { headerHeightPx = it },
                 modifier = Modifier.zIndex(2f),
+                // Past the first row the header stays fully collapsed
+                scrollPx = { if (listState.firstVisibleItemIndex > 0) Int.MAX_VALUE else listState.firstVisibleItemScrollOffset },
             )
 
             Box(Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.statusBars).background(surfaces.screen).zIndex(3f))
