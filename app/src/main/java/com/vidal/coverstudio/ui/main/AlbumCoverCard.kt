@@ -482,7 +482,6 @@ private fun CoverCardContent(
             expanded = prefsOpen,
             onClick = { prefsOpen = !prefsOpen },
             modifier = Modifier.align(Alignment.End),
-            popFromEnd = true,
         )
         Surface(
             shape = RoundedCornerShape(32.dp),
@@ -735,26 +734,23 @@ private fun CoverCardContent(
                             },
                             pick = {
                                 val t = manualT.coerceIn(0f, 1f)
-                                if (mode == CoverMode.STATIC && t > 0f) {
-                                    // Back from the manual pick: the wide button shrinks the way it grew and
-                                    // becomes the static pick button only at the end (both look the same at 0)
-                                    ManualPickButton(
-                                        progress = t,
-                                        onClick = { picking = true },
-                                        enabled = !isDownloadingThis && staticCandidates.isNotEmpty(),
-                                    )
-                                } else if (mode == CoverMode.STATIC) {
+                                val staticPick = mode == CoverMode.STATIC
+                                val pickEnabled = !isDownloadingThis &&
+                                    (if (staticPick) staticCandidates.isNotEmpty() else !waitingManualPick)
+                                if (staticPick && t == 0f) {
                                     PickCoverButton(
                                         onClick = { picking = true },
-                                        enabled = !isDownloadingThis && staticCandidates.isNotEmpty(),
+                                        enabled = pickEnabled,
                                         height = 50.dp,
                                         modifier = Modifier.fillMaxWidth(),
                                     )
                                 } else {
+                                    // Back on Static the wide button shrinks the way it grew and becomes the
+                                    // static pick button only at the end (both look the same at 0)
                                     ManualPickButton(
                                         progress = t,
-                                        onClick = onPickAnimatedManually,
-                                        enabled = !isDownloadingThis && !waitingManualPick,
+                                        onClick = if (staticPick) ({ picking = true }) else onPickAnimatedManually,
+                                        enabled = pickEnabled,
                                     )
                                 }
                             },
@@ -1053,8 +1049,8 @@ private fun CurrentCoversCard(
             if (animatedId == null && staticId == null) Spacer(Modifier.weight(1f))
             AnimatedVisibility(
                 visible = showDelete,
-                enter = expandHorizontally(AppMotion.SpatialIntSize, expandFrom = Alignment.Start, clip = true) + fadeIn(tween(140)),
-                exit = shrinkHorizontally(AppMotion.SpatialIntSize, shrinkTowards = Alignment.Start, clip = true) + fadeOut(tween(90)),
+                enter = AppMotion.sideButtonEnter,
+                exit = AppMotion.sideButtonExit,
             ) {
                 DeleteCoversButton(enabled = deleteEnabled, onClick = onDelete)
             }

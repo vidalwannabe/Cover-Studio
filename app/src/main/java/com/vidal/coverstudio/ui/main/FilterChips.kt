@@ -9,11 +9,9 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -155,8 +153,8 @@ internal fun FilterChipRows(
         Column(Modifier.fillMaxWidth()) {
             AnimatedVisibility(
                 visible = hasAnyTopChip,
-                enter = expandVertically(AppMotion.ChipRowSpec, expandFrom = Alignment.Top) + fadeIn(tween(120)),
-                exit = shrinkVertically(AppMotion.ChipRowSpec, shrinkTowards = Alignment.Top) + fadeOut(tween(90)),
+                enter = AppMotion.chipRowEnter,
+                exit = AppMotion.chipRowExit,
             ) {
                 Row(
                     modifier = Modifier
@@ -191,8 +189,8 @@ internal fun FilterChipRows(
             }
             AnimatedVisibility(
                 visible = bottomVisible,
-                enter = expandVertically(AppMotion.ChipRowSpec, expandFrom = Alignment.Top) + fadeIn(tween(120)),
-                exit = shrinkVertically(AppMotion.ChipRowSpec, shrinkTowards = Alignment.Top) + fadeOut(tween(90)),
+                enter = AppMotion.chipRowEnter,
+                exit = AppMotion.chipRowExit,
             ) {
                 Row(
                     modifier = Modifier
