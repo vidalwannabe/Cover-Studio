@@ -10,10 +10,8 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -452,8 +450,8 @@ internal fun BatchDownloadDock(
                                 }
                                 AnimatedVisibility(
                                     visible = showPickButton,
-                                    enter = expandHorizontally(AppMotion.SpatialIntSize, expandFrom = Alignment.Start, clip = true) + fadeIn(tween(140)),
-                                    exit = shrinkHorizontally(AppMotion.SpatialIntSize, shrinkTowards = Alignment.Start, clip = true) + fadeOut(tween(90)),
+                                    enter = AppMotion.sideButtonEnter,
+                                    exit = AppMotion.sideButtonExit,
                                 ) {
                                     Row {
                                         Spacer(Modifier.width(2.dp))
@@ -467,8 +465,8 @@ internal fun BatchDownloadDock(
                                 }
                                 AnimatedVisibility(
                                     visible = !running && canDelete,
-                                    enter = expandHorizontally(AppMotion.SpatialIntSize, expandFrom = Alignment.Start, clip = true) + fadeIn(tween(140)),
-                                    exit = shrinkHorizontally(AppMotion.SpatialIntSize, shrinkTowards = Alignment.Start, clip = true) + fadeOut(tween(90)),
+                                    enter = AppMotion.sideButtonEnter,
+                                    exit = AppMotion.sideButtonExit,
                                 ) {
                                     Row {
                                         Spacer(Modifier.width(8.dp))
