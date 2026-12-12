@@ -704,7 +704,7 @@ private fun CoverOptions(
             label = "dock cover options",
         ) { mode ->
             if (mode == BatchCoverMode.ANIMATED) {
-                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     PickerDropdownButton(
                         label = animQuality.label,
                         enabled = true,
@@ -712,7 +712,7 @@ private fun CoverOptions(
                         selectedIndex = AnimatedQualityPref.entries.indexOf(animQuality),
                         onPick = { onSelectAnimQuality(AnimatedQualityPref.entries[it]) },
                         colors = pickerColors,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.weight(3f),
                     )
                     PickerDropdownButton(
                         label = if (animTall) "Tall" else "Square",
@@ -721,7 +721,7 @@ private fun CoverOptions(
                         selectedIndex = if (animTall) 1 else 0,
                         onPick = { onSelectAnimTall(it == 1) },
                         colors = pickerColors,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.weight(2f),
                     )
                 }
             } else {
