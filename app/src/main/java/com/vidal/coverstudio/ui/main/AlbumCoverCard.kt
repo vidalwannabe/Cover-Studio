@@ -113,7 +113,6 @@ import com.vidal.coverstudio.cover.StaticPrefetch
 import com.vidal.coverstudio.model.AlbumItem
 import com.vidal.coverstudio.model.Track
 import com.vidal.coverstudio.net.AnimatedArtworkResult
-import com.vidal.coverstudio.net.AnimatedFormat
 import com.vidal.coverstudio.net.AnimatedQualityPref
 import com.vidal.coverstudio.net.AnimatedVariant
 import com.vidal.coverstudio.net.ArtworkM8tecApi
@@ -171,8 +170,8 @@ internal object SessionCoverLookupCache {
 /**
  * Floating card shown when an album is clicked:
  * - Mode switch: Animated artwork (artwork.m8tec.top) | Static cover (iTunes / Deezer / Cover Art Archive)
- * - Animated section: 2 rows — top row [Quality dropdown, Format 'MP4'/'WebP' dropdown], bottom row [Download / Replace]
- * - Static section: 2 rows — top row [Quality dropdown, Format 'JPG'/'PNG'/'WebP' dropdown], bottom row [Download / Replace | Pick]
+ * - Animated section: 2 rows — top row [Quality dropdown, Aspect dropdown], bottom row [Download / Replace]
+ * - Static section: 2 rows — top row [Quality dropdown, Format 'JPG'/'PNG' dropdown], bottom row [Download / Replace | Pick]
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -234,15 +233,14 @@ internal fun AlbumCoverCard(
                             onDismiss()
                         }
                     },
-                    onStartAnimated = { variant, format ->
+                    onStartAnimated = { variant ->
                         onBeforeDownload()
-                        CoverDownloadManager.downloadAnimated(ctx, shownAlbum, variant, format, covers, onDownloadCompleted)
+                        CoverDownloadManager.downloadAnimated(ctx, shownAlbum, variant, covers, onDownloadCompleted)
                     },
-                    onPickAnimatedManually = { format ->
+                    onPickAnimatedManually = {
                         MusicHoardersPicker.start(
                             ctx = ctx,
                             album = shownAlbum,
-                            format = format,
                             darkTheme = Appearance.load(ctx).isDarkSync(ctx),
                             covers = covers,
                             onBeforeDownload = onBeforeDownload,
@@ -269,8 +267,8 @@ private fun CoverCardContent(
     prefs: SharedPreferences,
     taskState: CoverTaskState,
     onClose: () -> Unit,
-    onStartAnimated: (AnimatedVariant, AnimatedFormat) -> Unit,
-    onPickAnimatedManually: (AnimatedFormat) -> Unit,
+    onStartAnimated: (AnimatedVariant) -> Unit,
+    onPickAnimatedManually: () -> Unit,
     onStartStatic: (StaticCoverCandidate, StaticQuality, StaticFormat) -> Unit,
     onCancelDownload: () -> Unit,
     onCoverFilesSynced: () -> Unit,
@@ -299,7 +297,6 @@ private fun CoverCardContent(
     val defaultAnimName = rememberPref(prefs) { AppPrefs.animName(this) }
     val defaultAnimTall = rememberPref(prefs) { AppPrefs.animTall(this) }
     val defaultAnimQual = rememberPref(prefs) { AppPrefs.animQuality(this) }
-    val defaultAnimFmt = rememberPref(prefs) { AppPrefs.animFormat(this) }
     // Settings > Deep search: extra fallbacks in the animated search (slower)
     val deepSearch = rememberPref(prefs) { AppPrefs.animDeepSearch(this) }
 
@@ -338,7 +335,6 @@ private fun CoverCardContent(
             },
         )
     }
-    var selectedAnimFormat by remember(album.key, defaultAnimFmt) { mutableStateOf(defaultAnimFmt) }
 
     val staticCacheKey = remember(album.key, caaOnPick) {
         "${album.artistName}|${album.albumName}|all" + if (caaOnPick) "|caa" else ""
@@ -631,11 +627,9 @@ private fun CoverCardContent(
                                     variants = animVariants,
                                     selectedTall = selectedAnimTall,
                                     effectiveVariant = effectiveAnimVariant,
-                                    selectedFormat = selectedAnimFormat,
                                     fileNameBase = defaultAnimName,
                                     busy = isDownloadingThis,
                                     onSelectVariant = { selectedAnimVariant = it },
-                                    onSelectFormat = { selectedAnimFormat = it },
                                     onSelectTall = { tall ->
                                         selectedAnimTall = tall
                                         val newList = animResult?.variantsFor(tall).orEmpty()
@@ -711,7 +705,7 @@ private fun CoverCardContent(
                                 Button(
                                     onClick = {
                                         if (mode == CoverMode.ANIMATED) {
-                                            effectiveAnimVariant?.let { onStartAnimated(it, selectedAnimFormat) }
+                                            effectiveAnimVariant?.let { onStartAnimated(it) }
                                         } else {
                                             effectiveStaticCandidate?.let { onStartStatic(it, selectedStaticQuality, selectedStaticFormat) }
                                         }
@@ -743,7 +737,7 @@ private fun CoverCardContent(
                                 } else {
                                     ManualPickButton(
                                         progress = t,
-                                        onClick = { onPickAnimatedManually(selectedAnimFormat) },
+                                        onClick = onPickAnimatedManually,
                                         enabled = !isDownloadingThis && !waitingManualPick,
                                     )
                                 }
@@ -817,11 +811,9 @@ private fun AnimatedPreferencesSection(
     variants: List<AnimatedVariant>,
     selectedTall: Boolean,
     effectiveVariant: AnimatedVariant?,
-    selectedFormat: AnimatedFormat,
     fileNameBase: String,
     busy: Boolean,
     onSelectVariant: (AnimatedVariant) -> Unit,
-    onSelectFormat: (AnimatedFormat) -> Unit,
     onSelectTall: (Boolean) -> Unit,
     onRetry: () -> Unit,
 ) {
@@ -849,7 +841,7 @@ private fun AnimatedPreferencesSection(
                     text = when {
                         waitingManualPick -> "Waiting for your pick on Music Hoarders…"
                         loading -> "Searching artwork.m8tec.top…"
-                        manualOnly -> "No automatic match · saves as $fileNameBase.${selectedFormat.ext}"
+                        manualOnly -> "No automatic match · saves as $fileNameBase.mp4"
                         else -> "artwork.m8tec.top · ${variants.size} qualities"
                     },
                     showRetry = !loading && !noAnimated && !waitingManualPick && (result == null || (!result.hasSquare && !result.hasTall)),
@@ -859,54 +851,34 @@ private fun AnimatedPreferencesSection(
             }
         }
 
+        // Manual pick has nothing to choose here: animated covers are always saved as MP4
         AnimatedVisibility(
-            visible = showPickers,
+            visible = showPickers && !manualOnly,
             enter = AppMotion.expandVertical(Alignment.Top),
             exit = AppMotion.shrinkVertical(Alignment.Top),
         ) {
             Column(Modifier.fillMaxWidth()) {
-                if (manualOnly) {
-                    PickerDropdownButton(
-                        label = selectedFormat.label,
-                        enabled = !busy && !waitingManualPick,
-                        options = AnimatedFormat.entries.map { it.label },
-                        selectedIndex = AnimatedFormat.entries.indexOf(selectedFormat),
-                        onPick = { idx -> onSelectFormat(AnimatedFormat.entries[idx]) },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                } else {
-                    // Row 1: Quality ('[height]x[width] [codec]'), full width so the codec stays readable
-                    PickerDropdownButton(
-                        label = effectiveVariant?.dropdownLabel ?: if (loading) "Loading…" else "Quality",
-                        enabled = !busy && variants.isNotEmpty(),
-                        options = variants.map { it.dropdownLabel },
-                        selectedIndex = variants.indexOfFirst { it.streamUrl == effectiveVariant?.streamUrl }.coerceAtLeast(0),
-                        onPick = { idx -> onSelectVariant(variants[idx]) },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                // Row 1: Quality ('[height]x[width] [codec]'), full width so the codec stays readable
+                PickerDropdownButton(
+                    label = effectiveVariant?.dropdownLabel ?: if (loading) "Loading…" else "Quality",
+                    enabled = !busy && variants.isNotEmpty(),
+                    options = variants.map { it.dropdownLabel },
+                    selectedIndex = variants.indexOfFirst { it.streamUrl == effectiveVariant?.streamUrl }.coerceAtLeast(0),
+                    onPick = { idx -> onSelectVariant(variants[idx]) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
 
-                    Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(6.dp))
 
-                    // Row 2: Format ('MP4'/'WebP') | Aspect ('Square'/'Tall')
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        PickerDropdownButton(
-                            label = selectedFormat.label,
-                            enabled = !busy,
-                            options = AnimatedFormat.entries.map { it.label },
-                            selectedIndex = AnimatedFormat.entries.indexOf(selectedFormat),
-                            onPick = { idx -> onSelectFormat(AnimatedFormat.entries[idx]) },
-                            modifier = Modifier.weight(0.95f),
-                        )
-                        PickerDropdownButton(
-                            label = if (selectedTall) "Tall" else "Square",
-                            enabled = !busy && aspectChoices.size > 1,
-                            options = aspectChoices.map { it.second },
-                            selectedIndex = aspectChoices.indexOfFirst { it.first == selectedTall }.coerceAtLeast(0),
-                            onPick = { idx -> onSelectTall(aspectChoices[idx].first) },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                }
+                // Row 2: Aspect ('Square'/'Tall'), full width
+                PickerDropdownButton(
+                    label = if (selectedTall) "Tall" else "Square",
+                    enabled = !busy && aspectChoices.size > 1,
+                    options = aspectChoices.map { it.second },
+                    selectedIndex = aspectChoices.indexOfFirst { it.first == selectedTall }.coerceAtLeast(0),
+                    onPick = { idx -> onSelectTall(aspectChoices[idx].first) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
 
                 Spacer(Modifier.height(10.dp))
             }

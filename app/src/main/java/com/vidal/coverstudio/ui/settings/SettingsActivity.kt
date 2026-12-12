@@ -103,7 +103,6 @@ import com.vidal.coverstudio.cover.AnimatedAvailability
 import com.vidal.coverstudio.cover.AvailabilityChecker
 import com.vidal.coverstudio.model.AlbumLibrary
 import com.vidal.coverstudio.model.MusicFolder
-import com.vidal.coverstudio.net.AnimatedFormat
 import com.vidal.coverstudio.net.AnimatedQualityPref
 import com.vidal.coverstudio.net.StaticFormat
 import com.vidal.coverstudio.net.StaticQuality
@@ -150,7 +149,6 @@ class SettingsActivity : ComponentActivity() {
     private var animName by mutableStateOf(AppPrefs.DEFAULT_COVER_NAME)
     private var animTall by mutableStateOf(true)
     private var animQuality by mutableStateOf(AnimatedQualityPref.Q2160_HEVC.key)
-    private var animFormat by mutableStateOf("mp4")
     private var animDeepSearch by mutableStateOf(false)
 
     // Downloads — Static
@@ -210,7 +208,6 @@ class SettingsActivity : ComponentActivity() {
         animName = AppPrefs.animName(prefs)
         animTall = AppPrefs.animTall(prefs)
         animQuality = AppPrefs.animQuality(prefs).key
-        animFormat = AppPrefs.animFormat(prefs).key
         animDeepSearch = AppPrefs.animDeepSearch(prefs)
 
         staticName = AppPrefs.staticName(prefs)
@@ -270,7 +267,6 @@ class SettingsActivity : ComponentActivity() {
             .putString(AppPrefs.ANIM_NAME, cleanAnimName)
             .putBoolean(AppPrefs.ANIM_TALL, animTall)
             .putString(AppPrefs.ANIM_QUALITY, animQuality)
-            .putString(AppPrefs.ANIM_FORMAT, animFormat)
             .putBoolean(AppPrefs.ANIM_DEEP_SEARCH, animDeepSearch)
             .putString(AppPrefs.STATIC_NAME, cleanStaticName)
             .putString(AppPrefs.STATIC_QUALITY, staticQuality)
@@ -447,12 +443,6 @@ class SettingsActivity : ComponentActivity() {
                 val entries = AnimatedQualityPref.entries
                 ChoiceRow("Default quality", null, entries.map { e -> e.label }, entries.indexOf(AnimatedQualityPref.of(animQuality)), it) { i ->
                     animQuality = entries[i].key; commit()
-                }
-            }
-            item {
-                val entries = AnimatedFormat.entries
-                ChoiceRow("Default format", "WebP converts from MP4 locally.", entries.map { e -> e.label }, entries.indexOf(AnimatedFormat.of(animFormat)), it) { i ->
-                    animFormat = entries[i].key; commit()
                 }
             }
             item {

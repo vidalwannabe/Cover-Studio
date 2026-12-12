@@ -8,7 +8,6 @@ import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
 import com.vidal.coverstudio.model.AlbumItem
-import com.vidal.coverstudio.net.AnimatedFormat
 import com.vidal.coverstudio.net.MusicHoardersRemoteServer
 import com.vidal.coverstudio.ui.main.MainActivity
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,7 +33,6 @@ object MusicHoardersPicker {
     fun start(
         ctx: Context,
         album: AlbumItem,
-        format: AnimatedFormat,
         darkTheme: Boolean,
         covers: CoverLoader,
         onBeforeDownload: () -> Unit,
@@ -55,7 +53,6 @@ object MusicHoardersPicker {
                         ctx = app,
                         album = album,
                         pick = pick,
-                        format = format,
                         covers = covers,
                         onCompleted = onDownloadCompleted,
                     )
