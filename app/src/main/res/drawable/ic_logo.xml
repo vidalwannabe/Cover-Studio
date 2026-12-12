@@ -40,7 +40,7 @@
         android:fillColor="#FF0E0E10"
         android:pathData="M44.529,25.835a1.636,1.636 0 1 1 3.273,0a1.636,1.636 0 1 1 -3.273,0Z" />
     <path
-        android:fillColor="#FF3C3C40"
+        android:fillColor="#FF8E8E94"
         android:pathData="M18.892,25.835H37.438A8.727,8.727 0 0 1 46.165,34.562V53.108A8.727,8.727 0 0 1 37.438,61.835H18.892A8.727,8.727 0 0 1 10.165,53.108V34.562A8.727,8.727 0 0 1 18.892,25.835Z" />
     <path
         android:fillColor="#FFFFFFFF"
