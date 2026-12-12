@@ -583,11 +583,10 @@ class SettingsActivity : ComponentActivity() {
             colors = rowColors,
             contentPadding = PaddingValues(start = 20.dp, top = 14.dp, end = 16.dp, bottom = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
-            supportingContent = { Text(credit.provides, style = subtitleStyle, color = colors.onSurfaceVariant) },
             trailingContent = {
                 Icon(painterResource(R.drawable.ic_open_in_new), contentDescription = null, tint = colors.primary, modifier = Modifier.size(20.dp))
             },
-            modifier = Modifier.semantics { contentDescription = "${credit.name}, ${credit.provides}, opens ${credit.url}" },
+            modifier = Modifier.semantics { contentDescription = "${credit.name}, opens ${credit.url}" },
         ) { Text(credit.name, style = titleStyle, color = colors.onSurface) }
     }
 
@@ -944,13 +943,13 @@ class SettingsActivity : ComponentActivity() {
 }
 
 /** An artwork source listed in Settings > About > Credits. */
-private class Credit(val name: String, val provides: String, val url: String)
+private class Credit(val name: String, val url: String)
 
 /** Same order as the sources were listed in the About card. */
 private val CREDITS = listOf(
-    Credit("artwork.m8tec.top", "Animated artwork", "https://artwork.m8tec.top"),
-    Credit("covers.musichoarders.xyz", "Animated artwork", "https://covers.musichoarders.xyz"),
-    Credit("iTunes", "Static covers", "https://www.apple.com/itunes/"),
-    Credit("Deezer", "Static covers", "https://www.deezer.com"),
-    Credit("Cover Art Archive", "Static covers", "https://coverartarchive.org"),
+    Credit("artwork.m8tec.top", "https://artwork.m8tec.top"),
+    Credit("covers.musichoarders.xyz", "https://covers.musichoarders.xyz"),
+    Credit("iTunes", "https://performance-partners.apple.com/search-api"),
+    Credit("Deezer", "https://api.deezer.com"),
+    Credit("Cover Art Archive", "https://coverartarchive.org"),
 )

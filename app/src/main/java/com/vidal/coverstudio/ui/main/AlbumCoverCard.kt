@@ -37,10 +37,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -78,7 +76,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -86,6 +83,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -170,7 +168,7 @@ internal object SessionCoverLookupCache {
 /**
  * Floating card shown when an album is clicked:
  * - Mode switch: Animated artwork (artwork.m8tec.top) | Static cover (iTunes / Deezer / Cover Art Archive)
- * - Animated section: 2 rows — top row [Quality dropdown, Aspect dropdown], bottom row [Download / Replace]
+ * - Animated section: 2 rows — top row [Quality dropdown, Aspect dropdown], bottom row [Download / Replace | Pick]
  * - Static section: 2 rows — top row [Quality dropdown, Format 'JPG'/'PNG' dropdown], bottom row [Download / Replace | Pick]
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -441,8 +439,14 @@ private fun CoverCardContent(
         picking && mode == CoverMode.STATIC -> CardPhase.PICK
         else -> CardPhase.OPTIONS
     }
+    val animVariants = animResult?.variantsFor(selectedAnimTall).orEmpty()
+    val effectiveAnimVariant = selectedAnimVariant ?: animVariants.firstOrNull()
+    val animManualOnly = noAnimated || (!animLoading && effectiveAnimVariant == null)
+    val manualOnlyAnimated = mode == CoverMode.ANIMATED && animManualOnly
+    // Manual pick on the Animated tab has no options, so Preferences hides there
+    val prefsAvailable = phase == CardPhase.OPTIONS && !manualOnlyAnimated
     LaunchedEffect(phase) { if (phase != CardPhase.OPTIONS) prefsOpen = false }
-    BackHandler(enabled = phase == CardPhase.OPTIONS && prefsOpen) { prefsOpen = false }
+    BackHandler(enabled = prefsAvailable && prefsOpen) { prefsOpen = false }
     val shownPrefsOpen = rememberLastWhile(phase == CardPhase.OPTIONS, prefsOpen)
     val shownDeleteFiles = rememberLastWhile(phase == CardPhase.DELETE, coverFiles.orEmpty())
     val shownPickCandidates = rememberLastWhile(phase == CardPhase.PICK, staticCandidates)
@@ -474,10 +478,11 @@ private fun CoverCardContent(
             reportKey = taskState.runId,
         )
         FloatingTogglePill(
-            visible = phase == CardPhase.OPTIONS,
+            visible = prefsAvailable,
             expanded = prefsOpen,
             onClick = { prefsOpen = !prefsOpen },
             modifier = Modifier.align(Alignment.End),
+            popFromEnd = true,
         )
         Surface(
             shape = RoundedCornerShape(32.dp),
@@ -598,10 +603,6 @@ private fun CoverCardContent(
 
                         Spacer(Modifier.height(12.dp))
 
-                        val animVariants = animResult?.variantsFor(selectedAnimTall).orEmpty()
-                        val effectiveAnimVariant = selectedAnimVariant ?: animVariants.firstOrNull()
-                        val animManualOnly = noAnimated || (!animLoading && effectiveAnimVariant == null)
-                        val manualOnlyAnimated = mode == CoverMode.ANIMATED && animManualOnly
                         val uniqueStaticCandidates = remember(staticCandidates) { staticCandidates.distinctBy { it.source } }
                         val effectiveStaticCandidate = selectedStaticCandidate ?: uniqueStaticCandidates.firstOrNull()
 
@@ -693,14 +694,19 @@ private fun CoverCardContent(
                         }
 
                         // Shared Action Row: Download/Replace + icon-only Browse. Without an automatic match the
-                        // Download button leaves to the left and Browse grows into the full-width manual pick
+                        // Download button shrinks away to the left (TTML Studio's side-button motion) and Browse
+                        // takes the row as the manual pick; manualT drives its color, corners and label
                         val manualT by animateFloatAsState(
                             if (manualOnlyAnimated) 1f else 0f,
                             AppMotion.SpatialFloat,
                             label = "manual pick",
                         )
+                        // The Download keeps its last look while it shrinks away (otherwise it turns
+                        // into a disabled "Download" at the first frame of the exit)
+                        val shownCanDownload = rememberLastWhile(!manualOnlyAnimated, canDownload)
+                        val shownReplace = rememberLastWhile(!manualOnlyAnimated, hasExistingForMode)
                         CoverActionRow(
-                            progress = { manualT.coerceIn(0f, 1f) },
+                            downloadVisible = !manualOnlyAnimated,
                             download = {
                                 Button(
                                     onClick = {
@@ -710,7 +716,7 @@ private fun CoverCardContent(
                                             effectiveStaticCandidate?.let { onStartStatic(it, selectedStaticQuality, selectedStaticFormat) }
                                         }
                                     },
-                                    enabled = canDownload,
+                                    enabled = shownCanDownload,
                                     shapes = ButtonDefaults.shapes(
                                         shape = RoundedCornerShape(topStart = 25.dp, bottomStart = 25.dp, topEnd = 8.dp, bottomEnd = 8.dp),
                                     ),
@@ -720,19 +726,29 @@ private fun CoverCardContent(
                                     Icon(painterResource(R.drawable.ic_download), contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
                                     Text(
-                                        if (hasExistingForMode) "Replace" else "Download",
+                                        if (shownReplace) "Replace" else "Download",
                                         style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.5.sp),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                             },
-                            pick = { t ->
-                                if (mode == CoverMode.STATIC) {
+                            pick = {
+                                val t = manualT.coerceIn(0f, 1f)
+                                if (mode == CoverMode.STATIC && t > 0f) {
+                                    // Back from the manual pick: the wide button shrinks the way it grew and
+                                    // becomes the static pick button only at the end (both look the same at 0)
+                                    ManualPickButton(
+                                        progress = t,
+                                        onClick = { picking = true },
+                                        enabled = !isDownloadingThis && staticCandidates.isNotEmpty(),
+                                    )
+                                } else if (mode == CoverMode.STATIC) {
                                     PickCoverButton(
                                         onClick = { picking = true },
                                         enabled = !isDownloadingThis && staticCandidates.isNotEmpty(),
                                         height = 50.dp,
+                                        modifier = Modifier.fillMaxWidth(),
                                     )
                                 } else {
                                     ManualPickButton(
@@ -858,27 +874,25 @@ private fun AnimatedPreferencesSection(
             exit = AppMotion.shrinkVertical(Alignment.Top),
         ) {
             Column(Modifier.fillMaxWidth()) {
-                // Row 1: Quality ('[height]x[width] [codec]'), full width so the codec stays readable
-                PickerDropdownButton(
-                    label = effectiveVariant?.dropdownLabel ?: if (loading) "Loading…" else "Quality",
-                    enabled = !busy && variants.isNotEmpty(),
-                    options = variants.map { it.dropdownLabel },
-                    selectedIndex = variants.indexOfFirst { it.streamUrl == effectiveVariant?.streamUrl }.coerceAtLeast(0),
-                    onPick = { idx -> onSelectVariant(variants[idx]) },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                Spacer(Modifier.height(6.dp))
-
-                // Row 2: Aspect ('Square'/'Tall'), full width
-                PickerDropdownButton(
-                    label = if (selectedTall) "Tall" else "Square",
-                    enabled = !busy && aspectChoices.size > 1,
-                    options = aspectChoices.map { it.second },
-                    selectedIndex = aspectChoices.indexOfFirst { it.first == selectedTall }.coerceAtLeast(0),
-                    onPick = { idx -> onSelectTall(aspectChoices[idx].first) },
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                // Quality ('[height]x[width] [codec]') 3/5 | Aspect ('Square'/'Tall') 2/5
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    PickerDropdownButton(
+                        label = effectiveVariant?.dropdownLabel ?: if (loading) "Loading…" else "Quality",
+                        enabled = !busy && variants.isNotEmpty(),
+                        options = variants.map { it.dropdownLabel },
+                        selectedIndex = variants.indexOfFirst { it.streamUrl == effectiveVariant?.streamUrl }.coerceAtLeast(0),
+                        onPick = { idx -> onSelectVariant(variants[idx]) },
+                        modifier = Modifier.weight(3f),
+                    )
+                    PickerDropdownButton(
+                        label = if (selectedTall) "Tall" else "Square",
+                        enabled = !busy && aspectChoices.size > 1,
+                        options = aspectChoices.map { it.second },
+                        selectedIndex = aspectChoices.indexOfFirst { it.first == selectedTall }.coerceAtLeast(0),
+                        onPick = { idx -> onSelectTall(aspectChoices[idx].first) },
+                        modifier = Modifier.weight(2f),
+                    )
+                }
 
                 Spacer(Modifier.height(10.dp))
             }
@@ -1121,36 +1135,34 @@ internal fun PickCoverButton(
 }
 
 /**
- * Download button and pick button side by side. As [progress] goes from 0 to 1 the Download
- * button keeps its width and leaves to the left, and the pick button grows to the full row.
+ * Download button and pick button side by side, as TTML Studio's Download + side button. When
+ * [downloadVisible] turns false the Download button shrinks away towards the start and the pick
+ * button takes the whole row; it comes back the same way.
  */
 @Composable
 private fun CoverActionRow(
-    progress: () -> Float,
+    downloadVisible: Boolean,
     download: @Composable () -> Unit,
-    pick: @Composable (Float) -> Unit,
+    pick: @Composable () -> Unit,
 ) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val t = progress()
         val pickMin = 50.dp
         val gap = 2.dp
         val downloadWidth = maxWidth - pickMin - gap
-        val pickWidth = lerp(pickMin, maxWidth, t)
-        val slotWidth = (maxWidth - pickWidth - gap * (1f - t)).coerceAtLeast(0.dp)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            if (slotWidth > 0.dp) {
-                Box(
-                    Modifier
-                        .width(slotWidth)
-                        .clipToBounds()
-                        .graphicsLayer { alpha = 1f - t },
-                    contentAlignment = Alignment.CenterEnd,
-                ) {
-                    Box(Modifier.wrapContentWidth(Alignment.End, unbounded = true).requiredWidth(downloadWidth)) { download() }
+            // Clip only, no fade: a fade ends long before the shrink and left an empty gap
+            // beside the pick button
+            AnimatedVisibility(
+                visible = downloadVisible,
+                enter = expandHorizontally(AppMotion.SpatialIntSize, expandFrom = Alignment.Start, clip = true),
+                exit = shrinkHorizontally(AppMotion.SpatialIntSize, shrinkTowards = Alignment.Start, clip = true),
+            ) {
+                Row {
+                    Box(Modifier.width(downloadWidth)) { download() }
+                    Spacer(Modifier.width(gap))
                 }
-                Spacer(Modifier.width(gap * (1f - t)))
             }
-            Box(Modifier.width(pickWidth)) { pick(t) }
+            Box(Modifier.weight(1f)) { pick() }
         }
     }
 }
@@ -1198,8 +1210,10 @@ private fun ManualPickButton(
             contentDescription = null,
             modifier = Modifier.size(lerp(20.dp, 18.dp, progress)).offset(x = lerp((-1.5).dp, 0.dp, progress)),
         )
-        if (progress > 0f) {
-            // The label fades in over the second half, once the button has room for it
+        val labelT = ((progress - 0.5f) * 2f).coerceIn(0f, 1f)
+        if (labelT > 0f) {
+            // The label fades in over the second half, once the button has room for it; its width
+            // grows with it, so the icon slides from the center instead of sitting at the left edge
             Text(
                 "Pick animated artwork manually",
                 style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.5.sp),
@@ -1207,8 +1221,12 @@ private fun ManualPickButton(
                 softWrap = false,
                 overflow = TextOverflow.Clip,
                 modifier = Modifier
+                    .layout { measurable, constraints ->
+                        val placeable = measurable.measure(constraints.copy(minWidth = 0))
+                        layout((placeable.width * labelT).roundToInt(), placeable.height) { placeable.place(0, 0) }
+                    }
                     .padding(start = 8.dp)
-                    .graphicsLayer { alpha = ((progress - 0.5f) * 2f).coerceIn(0f, 1f) },
+                    .graphicsLayer { alpha = labelT },
             )
         }
     }

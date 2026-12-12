@@ -9,9 +9,13 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
@@ -48,6 +52,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -224,7 +229,10 @@ internal fun SegmentedTwoOptionBar(
     }
 }
 
-/** Floating toggle pill above a card/dock, matching TTML Studio's Edit lyrics / Close editor pill. */
+/**
+ * Floating toggle pill above a card/dock, matching TTML Studio's Edit lyrics / Close editor pill.
+ * With [popFromEnd] it also grows from its right edge and scales in, like TTML Studio's Follow pill.
+ */
 @Composable
 internal fun FloatingTogglePill(
     visible: Boolean,
@@ -233,6 +241,7 @@ internal fun FloatingTogglePill(
     modifier: Modifier = Modifier,
     collapsedLabel: String = "Preferences",
     expandedLabel: String = "Collapse",
+    popFromEnd: Boolean = false,
 ) {
     val colors = MaterialTheme.colorScheme
     val surfaces = LocalAppSurfaces.current
@@ -240,7 +249,42 @@ internal fun FloatingTogglePill(
     val shownExpanded = rememberLastWhile(visible, expanded)
     val bg by animateColorAsState(if (shownExpanded) colors.primaryContainer else surfaces.card, tween(160), label = "pill bg")
     val fg by animateColorAsState(if (shownExpanded) colors.onPrimaryContainer else colors.onSurface, tween(160), label = "pill fg")
-    val pillSpec = spring<androidx.compose.ui.unit.IntSize>(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow)
+    val pillSpec = spring<androidx.compose.ui.unit.IntSize>(
+        Spring.DampingRatioNoBouncy,
+        if (popFromEnd) Spring.StiffnessMedium else Spring.StiffnessMediumLow,
+    )
+
+    val pill: @Composable () -> Unit = {
+        Surface(
+            onClick = {
+                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                onClick()
+            },
+            shape = CircleShape,
+            color = bg,
+            shadowElevation = 4.dp,
+            modifier = Modifier.height(32.dp),
+        ) {
+            Box(Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+                AnimatedContent(
+                    targetState = shownExpanded,
+                    transitionSpec = {
+                        (fadeIn(tween(130, delayMillis = 40)) togetherWith fadeOut(tween(70)))
+                            .using(SizeTransform(clip = false) { _, _ -> spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium) })
+                    },
+                    contentAlignment = Alignment.Center,
+                    label = "toggle pill label",
+                ) { open ->
+                    Text(
+                        if (open) expandedLabel else collapsedLabel,
+                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
+                        color = fg,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
 
     AnimatedVisibility(
         visible = visible,
@@ -249,34 +293,16 @@ internal fun FloatingTogglePill(
         modifier = modifier,
     ) {
         Box(Modifier.padding(bottom = 8.dp)) {
-            Surface(
-                onClick = {
-                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                    onClick()
-                },
-                shape = CircleShape,
-                color = bg,
-                shadowElevation = 4.dp,
-                modifier = Modifier.height(32.dp),
-            ) {
-                Box(Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
-                    AnimatedContent(
-                        targetState = shownExpanded,
-                        transitionSpec = {
-                            (fadeIn(tween(130, delayMillis = 40)) togetherWith fadeOut(tween(70)))
-                                .using(SizeTransform(clip = false) { _, _ -> spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium) })
-                        },
-                        contentAlignment = Alignment.Center,
-                        label = "toggle pill label",
-                    ) { open ->
-                        Text(
-                            if (open) expandedLabel else collapsedLabel,
-                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
-                            color = fg,
-                            maxLines = 1,
-                        )
-                    }
-                }
+            if (popFromEnd) {
+                AnimatedVisibility(
+                    visible = visible,
+                    enter = expandHorizontally(pillSpec, expandFrom = Alignment.End, clip = false) + fadeIn(tween(140)) +
+                        scaleIn(tween(140), initialScale = 0.88f, transformOrigin = TransformOrigin(1f, 0.5f)),
+                    exit = shrinkHorizontally(pillSpec, shrinkTowards = Alignment.End, clip = false) + fadeOut(tween(90)) +
+                        scaleOut(tween(90), targetScale = 0.88f, transformOrigin = TransformOrigin(1f, 0.5f)),
+                ) { pill() }
+            } else {
+                pill()
             }
         }
     }
