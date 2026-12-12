@@ -35,7 +35,6 @@ enum class StaticQuality(val key: String, val label: String, val maxPx: Int?) {
 enum class StaticFormat(val key: String, val label: String, val ext: String) {
     JPG("jpg", "JPG", "jpg"),
     PNG("png", "PNG", "png"),
-    WEBP("webp", "WebP", "webp"),
     ;
 
     companion object {

@@ -80,7 +80,6 @@ import com.vidal.coverstudio.cover.CoverLoader
 import com.vidal.coverstudio.cover.DeleteTaskState
 import com.vidal.coverstudio.cover.ReportKind
 import com.vidal.coverstudio.model.AlbumItem
-import com.vidal.coverstudio.net.AnimatedFormat
 import com.vidal.coverstudio.net.AnimatedQualityPref
 import com.vidal.coverstudio.net.StaticCoverCandidate
 import com.vidal.coverstudio.net.StaticFormat
@@ -161,7 +160,6 @@ internal fun BatchDownloadDock(
 
     // Settings live in another activity: follow them so defaults reflect changes without a restart
     val defAnimQuality = rememberPref(prefs) { AppPrefs.animQuality(this) }
-    val defAnimFormat = rememberPref(prefs) { AppPrefs.animFormat(this) }
     val defAnimTall = rememberPref(prefs) { AppPrefs.animTall(this) }
     val defStaticName = rememberPref(prefs) { AppPrefs.staticName(this) }
     val defStaticQuality = rememberPref(prefs) { AppPrefs.staticQuality(this) }
@@ -182,7 +180,6 @@ internal fun BatchDownloadDock(
 
     // Picks made on the dock start from the Settings defaults and reset when those change
     var animQuality by remember(defAnimQuality) { mutableStateOf(defAnimQuality) }
-    var animFormat by remember(defAnimFormat) { mutableStateOf(defAnimFormat) }
     var animTall by remember(defAnimTall) { mutableStateOf(defAnimTall) }
     var staticQuality by remember(defStaticQuality) { mutableStateOf(defStaticQuality) }
     var staticFormat by remember(defStaticFormat) { mutableStateOf(defStaticFormat) }
@@ -198,7 +195,6 @@ internal fun BatchDownloadDock(
                 ctx = ctx,
                 albums = targets,
                 qualityPref = animQuality,
-                format = animFormat,
                 preferTall = animTall,
                 deep = deepSearch,
                 covers = covers,
@@ -407,12 +403,10 @@ internal fun BatchDownloadDock(
                                     CoverOptions(
                                         coverMode = coverMode,
                                         animQuality = animQuality,
-                                        animFormat = animFormat,
                                         animTall = animTall,
                                         staticQuality = staticQuality,
                                         staticFormat = staticFormat,
                                         onSelectAnimQuality = { animQuality = it },
-                                        onSelectAnimFormat = { animFormat = it },
                                         onSelectAnimTall = { animTall = it },
                                         onSelectStaticQuality = { staticQuality = it },
                                         onSelectStaticFormat = { staticFormat = it },
@@ -685,12 +679,10 @@ private fun DockModeBar(
 private fun CoverOptions(
     coverMode: BatchCoverMode,
     animQuality: AnimatedQualityPref,
-    animFormat: AnimatedFormat,
     animTall: Boolean,
     staticQuality: StaticQuality,
     staticFormat: StaticFormat,
     onSelectAnimQuality: (AnimatedQualityPref) -> Unit,
-    onSelectAnimFormat: (AnimatedFormat) -> Unit,
     onSelectAnimTall: (Boolean) -> Unit,
     onSelectStaticQuality: (StaticQuality) -> Unit,
     onSelectStaticFormat: (StaticFormat) -> Unit,
@@ -722,26 +714,15 @@ private fun CoverOptions(
                         colors = pickerColors,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        PickerDropdownButton(
-                            label = animFormat.label,
-                            enabled = true,
-                            options = AnimatedFormat.entries.map { it.label },
-                            selectedIndex = AnimatedFormat.entries.indexOf(animFormat),
-                            onPick = { onSelectAnimFormat(AnimatedFormat.entries[it]) },
-                            colors = pickerColors,
-                            modifier = Modifier.weight(0.95f),
-                        )
-                        PickerDropdownButton(
-                            label = if (animTall) "Tall" else "Square",
-                            enabled = true,
-                            options = listOf("Square", "Tall"),
-                            selectedIndex = if (animTall) 1 else 0,
-                            onPick = { onSelectAnimTall(it == 1) },
-                            colors = pickerColors,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
+                    PickerDropdownButton(
+                        label = if (animTall) "Tall" else "Square",
+                        enabled = true,
+                        options = listOf("Square", "Tall"),
+                        selectedIndex = if (animTall) 1 else 0,
+                        onPick = { onSelectAnimTall(it == 1) },
+                        colors = pickerColors,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
             } else {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {

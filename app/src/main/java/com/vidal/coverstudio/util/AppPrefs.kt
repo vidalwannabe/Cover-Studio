@@ -6,7 +6,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import com.vidal.coverstudio.model.Sort
-import com.vidal.coverstudio.net.AnimatedFormat
 import com.vidal.coverstudio.net.AnimatedQualityPref
 import com.vidal.coverstudio.net.StaticFormat
 import com.vidal.coverstudio.net.StaticQuality
@@ -28,7 +27,6 @@ object AppPrefs {
     const val ANIM_NAME = "anim_name"
     const val ANIM_TALL = "anim_tall"
     const val ANIM_QUALITY = "anim_quality"
-    const val ANIM_FORMAT = "anim_format"
     const val ANIM_INTRO_DONE = "anim_check_intro_done"
     const val ANIM_DEEP_SEARCH = "anim_deep_search"
 
@@ -54,8 +52,6 @@ object AppPrefs {
     fun animTall(prefs: SharedPreferences): Boolean = prefs.getBoolean(ANIM_TALL, true)
     fun animQuality(prefs: SharedPreferences): AnimatedQualityPref =
         AnimatedQualityPref.of(prefs.getString(ANIM_QUALITY, AnimatedQualityPref.Q2160_HEVC.key))
-    fun animFormat(prefs: SharedPreferences): AnimatedFormat =
-        AnimatedFormat.of(prefs.getString(ANIM_FORMAT, AnimatedFormat.MP4.key))
     /** Extra fallbacks in every animated artwork search (card, batch and check); off by default because it's slower. */
     fun animDeepSearch(prefs: SharedPreferences): Boolean = prefs.getBoolean(ANIM_DEEP_SEARCH, false)
 

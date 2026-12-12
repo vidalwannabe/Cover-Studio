@@ -1,15 +1,5 @@
 package com.vidal.coverstudio.net
 
-enum class AnimatedFormat(val key: String, val label: String, val ext: String) {
-    MP4("mp4", "MP4", "mp4"),
-    WEBP("webp", "WebP", "webp"),
-    ;
-
-    companion object {
-        fun of(key: String?) = entries.firstOrNull { it.key == key } ?: MP4
-    }
-}
-
 /**
  * Default animated quality: a target height plus a preferred codec, mirroring what the album card
  * lists for each album (`[height]x[width] [codec]`). Old keys ("1080", "768", "486") stay H.264.

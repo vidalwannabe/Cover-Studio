@@ -71,16 +71,6 @@ object CoverMetadata {
         }
     }.getOrDefault(CoverMeta())
 
-    fun probeImageFile(file: File): CoverMeta = runCatching {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(file.absolutePath, bounds)
-        if (bounds.outWidth > 0 && bounds.outHeight > 0) {
-            CoverMeta(width = bounds.outWidth, height = bounds.outHeight)
-        } else {
-            CoverMeta()
-        }
-    }.getOrDefault(CoverMeta())
-
     fun probeVideo(ctx: Context, uri: Uri): CoverMeta = probeExtractor {
         it.setDataSource(ctx, uri, null)
     }
