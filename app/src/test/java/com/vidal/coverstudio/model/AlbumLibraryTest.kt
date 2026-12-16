@@ -60,7 +60,7 @@ class AlbumLibraryTest {
             assertEquals(2, counts.parentCounts[3]) // Static = 2 (both, staticAvail)
             assertEquals(1, counts.parentCounts[4]) // Both = 1 (both)
             assertEquals(0, counts.parentCounts[5]) // Animation not found = 0
-            assertEquals(listOf("mp4", "webp", "jpg", "png"), counts.formatChips.map { it.key })
+            assertEquals(listOf("mp4", "webp", "png", "jpg"), counts.formatChips.map { it.key })
 
             lib.setSort(Sort.ALBUM, asc = true)
             val byAlbum = lib.buildTree(tracks)
@@ -104,8 +104,8 @@ class AlbumLibraryTest {
 
             // Format chips cover the whole library, animated and static (JPG includes .jpeg)
             var counts = lib.counts(tracks)
-            assertEquals(listOf("mp4" to 1, "webp" to 1, "jpg" to 2, "png" to 1), counts.formatChips.map { it.key to it.count })
-            assertEquals(listOf("MP4", "WEBP", "JPG", "PNG"), counts.formatChips.map { it.label })
+            assertEquals(listOf("mp4" to 1, "webp" to 1, "png" to 1, "jpg" to 2), counts.formatChips.map { it.key to it.count })
+            assertEquals(listOf("MP4", "WEBP", "PNG", "JPG"), counts.formatChips.map { it.label })
             assertEquals(5, shown().size)
 
             // One format chip
@@ -120,7 +120,7 @@ class AlbumLibraryTest {
             assertEquals(listOf("jpg"), lib.formatFilters)
             assertEquals(listOf("Avail Jpg", "Both Mp4 Jpeg"), shown())
             counts = lib.counts(tracks)
-            assertEquals(listOf("mp4" to 1, "webp" to 0, "jpg" to 2, "png" to 0), counts.formatChips.map { it.key to it.count })
+            assertEquals(listOf("mp4" to 1, "webp" to 0, "png" to 0, "jpg" to 2), counts.formatChips.map { it.key to it.count })
             assertTrue(lib.toggleFormatFilter("mp4"))
             assertEquals(listOf("jpg", "mp4"), lib.formatFilters)
             assertEquals(listOf("Both Mp4 Jpeg"), shown())
@@ -192,7 +192,7 @@ class AlbumLibraryTest {
             assertTrue(lib.setParentFilter(Filter.STATIC))
             assertEquals(listOf("Avail Jpg", "Both Mp4 Jpg", "Static Png"), shown())
             var counts = lib.counts(tracks)
-            assertEquals(listOf("mp4" to 1, "webp" to 0, "jpg" to 2, "png" to 1), counts.formatChips.map { it.key to it.count })
+            assertEquals(listOf("mp4" to 1, "webp" to 0, "png" to 1, "jpg" to 2), counts.formatChips.map { it.key to it.count })
 
             // A format chip stacks on Static, which stays picked
             assertTrue(lib.toggleFormatFilter("jpg"))
@@ -342,5 +342,44 @@ class AlbumLibraryTest {
         assertTrue(lib.setParentFilter(Filter.ANIMATED, keepFormats = false))
         assertTrue(lib.setMissing(true))
         assertEquals(listOf("Album Four", "Album Three"), shown())
+    }
+
+    @Test
+    fun codecChipsAndQualitySort() {
+        val uri = TestUri("content://test/tree")
+        fun anim(dir: String, name: String, codec: String?, h: Int, w: Int) = Track(
+            uri, dir, "t$dir", "01.flac", "Artist  ·  $name",
+            animatedCoverId = "a$dir", animatedCoverName = "cover.mp4",
+            animatedCoverWidth = w, animatedCoverHeight = h, animatedCoverCodec = codec,
+            mtime = 1L, trackCount = 1,
+        )
+        fun still(dir: String, name: String, file: String, px: Int) = Track(
+            uri, dir, "t$dir", "01.flac", "Artist  ·  $name",
+            staticCoverId = "c$dir", staticCoverName = file,
+            staticCoverWidth = px, staticCoverHeight = px,
+            mtime = 1L, trackCount = 1,
+        )
+        val tracks = listOf(
+            still("d1", "Jpg 3000", "cover.jpg", 3000),
+            anim("d2", "Hevc 1440", "HEVC", 1440, 1080),
+            anim("d3", "Avc 1440", "H.264", 1440, 1080),
+            still("d4", "Png 3000", "cover.png", 3000),
+            anim("d5", "Hevc 2732", "HEVC", 2732, 2048),
+            Track(uri, "d6", "t6", "01.flac", "Artist  ·  None", mtime = 1L, trackCount = 1),
+        )
+        val lib = AlbumLibrary()
+        val (_, counts) = lib.buildTreeAndCounts(tracks, Filter.PARENTS)
+        assertEquals(listOf("HEVC" to 2, "H.264" to 1, "PNG" to 1, "JPG" to 1), counts.formatChips.map { it.label to it.count })
+
+        assertTrue(lib.toggleFormatFilter("hevc"))
+        assertEquals(listOf("Hevc 2732", "Hevc 1440").sorted(), lib.buildTree(tracks).map { it.row.tracks.first().albumName }.sorted())
+        assertTrue(lib.toggleFormatFilter("hevc"))
+
+        assertFalse(Sort.QUALITY.natural)
+        lib.setSort(Sort.QUALITY, asc = false)
+        assertEquals(
+            listOf("Hevc 2732", "Hevc 1440", "Avc 1440", "Png 3000", "Jpg 3000", "None"),
+            lib.buildTree(tracks).map { it.row.tracks.first().albumName },
+        )
     }
 }

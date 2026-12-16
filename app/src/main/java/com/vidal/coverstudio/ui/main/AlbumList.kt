@@ -875,7 +875,13 @@ private fun AlbumRow(
                                 height = animTrack.animatedCoverHeight,
                                 codec = animTrack.animatedCoverCodec,
                             )
-                            CoverBadge(label, tones.successContainer, tones.success)
+                            // HEVC a touch stronger, H.264 a touch softer, so codecs tell apart at a glance
+                            val bg = when (animTrack.animatedCoverCodec) {
+                                "HEVC" -> tones.successContainerStrong
+                                "H.264" -> tones.successContainerSoft
+                                else -> tones.successContainer
+                            }
+                            CoverBadge(label, bg, tones.success)
                         }
                         if (staticName != null && staticTrack != null) {
                             val label = CoverMetadata.formatStaticPill(
@@ -883,7 +889,13 @@ private fun AlbumRow(
                                 width = staticTrack.staticCoverWidth,
                                 height = staticTrack.staticCoverHeight,
                             )
-                            CoverBadge(label, tones.infoContainer, tones.info)
+                            // PNG a touch stronger, JPG a touch softer
+                            val bg = when (staticTrack.staticCoverFormat) {
+                                "png" -> tones.infoContainerStrong
+                                "jpg" -> tones.infoContainerSoft
+                                else -> tones.infoContainer
+                            }
+                            CoverBadge(label, bg, tones.info)
                         }
                         if (!hasAnim && !hasStatic) {
                             CoverBadge("No cover", surfaces.inset, colors.onSurfaceVariant)

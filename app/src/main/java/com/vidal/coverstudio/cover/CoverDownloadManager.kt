@@ -401,6 +401,7 @@ object CoverDownloadManager {
         albums: List<AlbumItem>,
         qualityPref: AnimatedQualityPref,
         preferTall: Boolean,
+        fallbackUp: Boolean,
         deep: Boolean,
         covers: CoverLoader,
         onAlbumUpdated: () -> Unit,
@@ -436,8 +437,8 @@ object CoverDownloadManager {
                 }
                 is ArtworkM8tecApi.Lookup.Found -> {
                     val res = lookup.result
-                    val variants = res.variantsFor(preferTall).ifEmpty { res.variantsFor(!preferTall) }
-                    val variant = AnimatedQualityPref.pickVariant(variants, qualityPref)
+                    val tall = if (res.variantsFor(preferTall).isNotEmpty()) preferTall else !preferTall
+                    val variant = AnimatedQualityPref.pickVariant(res.variantsFor(tall), qualityPref, tall, fallbackUp)
                     if (variant == null) {
                         tally.notFound++
                         tally.entries += ReportEntry(album, ReportKind.NOT_FOUND, note = "No animated artwork on artwork.m8tec.top")

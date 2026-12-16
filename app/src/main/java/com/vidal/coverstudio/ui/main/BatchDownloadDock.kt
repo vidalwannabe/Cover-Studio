@@ -166,6 +166,8 @@ internal fun BatchDownloadDock(
     val caaOnPick = rememberPref(prefs) { AppPrefs.staticCaaPick(this) }
     // Settings > Deep search: extra fallbacks in the animated search (slower)
     val deepSearch = rememberPref(prefs) { AppPrefs.animDeepSearch(this) }
+    // Settings > Invert fallback direction: a missing quality falls back to a bigger size
+    val fallbackUp = rememberPref(prefs) { AppPrefs.animFallbackUp(this) }
 
     val missingAnimated by AnimatedAvailability.missing.collectAsState()
     // Animated stays off while every selected album is marked "Animation not found"
@@ -194,6 +196,7 @@ internal fun BatchDownloadDock(
                 albums = targets,
                 qualityPref = animQuality,
                 preferTall = animTall,
+                fallbackUp = fallbackUp,
                 deep = deepSearch,
                 covers = covers,
                 onAlbumUpdated = onAlbumUpdated,
@@ -704,9 +707,10 @@ private fun CoverOptions(
             if (mode == BatchCoverMode.ANIMATED) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     PickerDropdownButton(
-                        label = animQuality.label,
+                        // Sizes follow the aspect; rows line up, so switching aspect keeps the equivalent option
+                        label = animQuality.label(animTall),
                         enabled = true,
-                        options = AnimatedQualityPref.entries.map { it.label },
+                        options = AnimatedQualityPref.entries.map { it.label(animTall) },
                         selectedIndex = AnimatedQualityPref.entries.indexOf(animQuality),
                         onPick = { onSelectAnimQuality(AnimatedQualityPref.entries[it]) },
                         colors = pickerColors,

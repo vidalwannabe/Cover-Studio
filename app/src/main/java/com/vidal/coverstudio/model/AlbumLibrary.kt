@@ -234,7 +234,7 @@ class AlbumLibrary {
         for (fmt in formatFilters) if (fmt !in formatMap) formatMap[fmt] = 0
         val formatChips = formatMap.entries
             .sortedWith(compareBy<Map.Entry<String, Int>> { Filter.formatSortKey(it.key) }.thenBy { it.key })
-            .map { (fmt, count) -> FormatChip(key = fmt, label = Track.formatLabel(fmt), count = count) }
+            .map { (fmt, count) -> FormatChip(key = fmt, label = Filter.formatLabel(fmt), count = count) }
         return FilterCounts(parentCounts = parentCounts, formatChips = formatChips, missingCount = missingCount)
     }
 
@@ -251,6 +251,7 @@ class AlbumLibrary {
                     Sort.ALBUM -> name(g)
                     Sort.ARTIST -> g.first().artistSort
                     Sort.MODIFIED -> g.maxOf { it.mtime }
+                    Sort.QUALITY -> CoverQuality.of(g)
                 },
             )
         }
@@ -486,21 +487,42 @@ class Filter(
         // Both sits right after Static; Animation not found is trailing, so it still closes the row
         val PARENTS = listOf(ALL, ANIMATED_AVAILABLE, ANIMATED, STATIC, BOTH, ANIMATED_NOT_FOUND)
 
-        /** Cover file formats saved for the album, animated and static. */
+        /**
+         * Chip key of a track's animated cover: its codec (`hevc`, `h264`) for MP4 files with a known
+         * one, otherwise the file format.
+         */
+        private fun animatedChipKey(t: Track): String? {
+            val fmt = t.animatedCoverFormat ?: return null
+            if (fmt != "mp4") return fmt
+            return when (t.animatedCoverCodec) {
+                "HEVC" -> "hevc"
+                "H.264" -> "h264"
+                else -> fmt
+            }
+        }
+
+        /** Cover formats saved for the album: animated covers by codec, static covers by file format. */
         fun formatsOf(tracks: List<Track>): Set<String> = buildSet {
             for (t in tracks) {
-                t.animatedCoverFormat?.let(::add)
+                animatedChipKey(t)?.let(::add)
                 t.staticCoverFormat?.let(::add)
             }
         }
 
         fun hasFormat(tracks: List<Track>, formatKey: String): Boolean =
-            tracks.any { it.animatedCoverFormat == formatKey || it.staticCoverFormat == formatKey }
+            tracks.any { animatedChipKey(it) == formatKey || it.staticCoverFormat == formatKey }
+
+        fun formatLabel(formatKey: String): String = when (formatKey) {
+            "hevc" -> "HEVC"
+            "h264" -> "H.264"
+            else -> Track.formatLabel(formatKey)
+        }
 
         /** Keys of the chips that depend on [AnimatedAvailability], refreshed when it changes. */
         val AVAILABILITY_KEYS = setOf(ANIMATED_AVAILABLE.key, ANIMATED_NOT_FOUND.key)
 
-        private val FORMAT_ORDER = listOf("mp4", "webp", "jpg", "png")
+        // Animated codecs first, then static formats, better before worse
+        private val FORMAT_ORDER = listOf("hevc", "h264", "mp4", "webp", "png", "jpg")
 
         fun formatSortKey(formatKey: String): Int {
             val idx = FORMAT_ORDER.indexOf(formatKey)
@@ -512,9 +534,41 @@ class Filter(
 enum class Sort(val key: String, val label: String, val natural: Boolean) {
     ALBUM("album", "Name", true),
     ARTIST("artist", "Artist", true),
-    MODIFIED("modified", "Date modified", false);
+    MODIFIED("modified", "Date modified", false),
+    /** Best saved cover first (descending by default). */
+    QUALITY("quality", "Quality", false);
 
     companion object {
         fun of(key: String?) = entries.firstOrNull { it.key == key } ?: MODIFIED
+    }
+}
+
+/**
+ * Sort key for [Sort.QUALITY], bigger is better. Animated artwork ranks above a static cover; within
+ * each, a bigger resolution wins, then HEVC over H.264 and PNG over JPG. The static cover breaks ties
+ * between equal animated covers. Albums without covers come last.
+ */
+data class CoverQuality(val animated: Long, val static: Long) : Comparable<CoverQuality> {
+    override fun compareTo(other: CoverQuality): Int =
+        compareValuesBy(this, other, { it.animated }, { it.static })
+
+    companion object {
+        private fun score(area: Long, rank: Int): Long = 1 + area * 4 + rank
+
+        fun of(tracks: List<Track>): CoverQuality {
+            var anim = 0L
+            var stat = 0L
+            for (t in tracks) {
+                if (t.hasAnimatedCover) {
+                    val rank = when (t.animatedCoverCodec) { "HEVC" -> 2; "H.264" -> 1; else -> 0 }
+                    anim = maxOf(anim, score(t.animatedCoverWidth.toLong() * t.animatedCoverHeight, rank))
+                }
+                if (t.hasStaticCover) {
+                    val rank = when (t.staticCoverFormat) { "png" -> 2; "jpg" -> 1; else -> 0 }
+                    stat = maxOf(stat, score(t.staticCoverWidth.toLong() * t.staticCoverHeight, rank))
+                }
+            }
+            return CoverQuality(anim, stat)
+        }
     }
 }

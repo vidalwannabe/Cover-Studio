@@ -163,8 +163,16 @@ val LocalAppSurfaces = staticCompositionLocalOf { AppSurfaces(Color.Unspecified,
 data class AppTones(
     val success: Color,
     val successContainer: Color,
+    /** Animated pill of an HEVC cover: a touch stronger than [successContainer]. */
+    val successContainerStrong: Color,
+    /** Animated pill of an H.264 cover: a touch softer than [successContainer]. */
+    val successContainerSoft: Color,
     val info: Color,
     val infoContainer: Color,
+    /** Static pill of a PNG cover: a touch stronger than [infoContainer]. */
+    val infoContainerStrong: Color,
+    /** Static pill of a JPG cover: a touch softer than [infoContainer]. */
+    val infoContainerSoft: Color,
     val warning: Color,
     val warningContainer: Color,
     val pink: Color,
@@ -176,8 +184,12 @@ data class AppTones(
 private val LightTones = AppTones(
     success = Color(0xFF1B7F4E),
     successContainer = Color(0xFFD9F3E4),
+    successContainerStrong = Color(0xFFC6ECD6),
+    successContainerSoft = Color(0xFFE6F7ED),
     info = Color(0xFF0A6F8C),
     infoContainer = Color(0xFFD5EFF7),
+    infoContainerStrong = Color(0xFFC2E7F3),
+    infoContainerSoft = Color(0xFFE3F4FA),
     warning = Color(0xFF9A5B00),
     warningContainer = Color(0xFFFBEBD3),
     pink = Color(0xFFA3376E),
@@ -189,8 +201,12 @@ private val LightTones = AppTones(
 private val DarkTones = AppTones(
     success = Color(0xFF7BD9A6),
     successContainer = Color(0xFF133B2A),
+    successContainerStrong = Color(0xFF194A35),
+    successContainerSoft = Color(0xFF0F3023),
     info = Color(0xFF84D4EA),
     infoContainer = Color(0xFF0F3542),
+    infoContainerStrong = Color(0xFF144356),
+    infoContainerSoft = Color(0xFF0C2B36),
     warning = Color(0xFFF4C077),
     warningContainer = Color(0xFF3F2C0C),
     pink = Color(0xFFFFB0D3),

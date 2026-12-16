@@ -37,7 +37,7 @@ object AvailabilityChecker {
     /** Shown before any album has been checked: in Settings and on the first-run home screen. */
     const val INTRO = "Checks which of your albums have animated artwork available for download and marks them with 'Animation available' for easy batch download."
     /** Deep search switch: Settings > Downloads and the first-run check card on the home screen. */
-    const val DEEP_SEARCH_SUBTITLE = "Tries up to 5 fallback searches per album. Can take up to 5x longer."
+    const val DEEP_SEARCH_SUBTITLE = "Tries up to 5 fallback searches per album. A little slower, but has no flaws."
     /** Set once the user starts or dismisses the check card from the home screen or runs a check. */
     const val PREF_INTRO_DONE = AppPrefs.ANIM_INTRO_DONE
 

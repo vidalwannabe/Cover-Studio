@@ -35,16 +35,43 @@ class HlsParserTest {
         // Same resolution and codec keeps only the highest bitrate
         assertEquals("https://example.com/768_avc.m3u8", variants[3].streamUrl)
 
-        // Automatic pick prefers H.264 at the target height, and falls back to HEVC when that's all there is
-        assertEquals("1080x1080 H.264", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.Q1080)?.dropdownLabel)
-        assertEquals("768x768 H.264", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.Q768)?.dropdownLabel)
-        assertEquals("2160x2160 HEVC", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.BEST)?.dropdownLabel)
-        // Codec-specific defaults from Settings
+        // Exact size in the requested codec
+        assertEquals("1080x1080 H.264", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.Q1080, tall = false)?.dropdownLabel)
+        assertEquals("768x768 H.264", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.Q768, tall = false)?.dropdownLabel)
+        assertEquals("2160x2160 HEVC", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.BEST, tall = false)?.dropdownLabel)
         assertEquals(AnimatedQualityPref.Q2160_HEVC, AnimatedQualityPref.of(null))
-        assertEquals("1080x1080 HEVC", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.Q1080_HEVC)?.dropdownLabel)
-        assertEquals("2160x2160 HEVC", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.Q2160_HEVC)?.dropdownLabel)
-        // No HEVC at 486: nearest height (768) in the requested codec
-        assertEquals("768x768 HEVC", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.Q486_HEVC)?.dropdownLabel)
+        assertEquals("1080x1080 HEVC", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.Q1080_HEVC, tall = false)?.dropdownLabel)
+        assertEquals("2160x2160 HEVC", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.Q2160_HEVC, tall = false)?.dropdownLabel)
+        // Missing 1920: smaller by default, bigger when inverted, same codec
+        assertEquals("1080x1080 HEVC", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.Q1920_HEVC, tall = false)?.dropdownLabel)
+        assertEquals("2160x2160 HEVC", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.Q1920_HEVC, tall = false, preferHigher = true)?.dropdownLabel)
+        // Nothing smaller in the codec: turns to the bigger side
+        assertEquals("768x768 HEVC", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.Q486_HEVC, tall = false)?.dropdownLabel)
+        assertEquals("768x768 H.264", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.Q486, tall = false)?.dropdownLabel)
+    }
+
+    @Test
+    fun tallPickUsesTallSizesAndStandIns() {
+        fun v(h: Int, w: Int, codecs: String) = AnimatedVariant(width = w, height = h, bitrate = 1, codecs = codecs, streamUrl = "${h}x$w$codecs")
+        val hevc = "hvc1.2.20000000.L123.B0"
+        val avc = "avc1.640028"
+        // Like GUTS: no 2216x1662, no 1440x1080 HEVC, no 1108x830
+        val variants = listOf(v(2732, 2048, hevc), v(1438, 1078, avc), v(1438, 1078, hevc), v(1106, 830, avc), v(648, 486, avc))
+
+        assertEquals("1440x1080 HEVC", AnimatedQualityPref.Q1080_HEVC.label(tall = true))
+        assertEquals("1080x1080 HEVC", AnimatedQualityPref.Q1080_HEVC.label(tall = false))
+        assertEquals("Best available", AnimatedQualityPref.BEST.label(tall = true))
+        // Near-identical stand-ins count as the same option
+        assertEquals("1438x1078 HEVC", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.Q1080_HEVC, tall = true, preferHigher = true)?.dropdownLabel)
+        assertEquals("1106x830 H.264", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.Q768, tall = true)?.dropdownLabel)
+        // Missing 2216x1662 HEVC
+        assertEquals("1438x1078 HEVC", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.Q1920_HEVC, tall = true)?.dropdownLabel)
+        assertEquals("2732x2048 HEVC", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.Q1920_HEVC, tall = true, preferHigher = true)?.dropdownLabel)
+        // Inverted, but no bigger H.264: turns to the smaller side and keeps the codec
+        val noTallAvc = listOf(v(2732, 2048, hevc), v(1106, 830, avc))
+        assertEquals("1106x830 H.264", AnimatedQualityPref.pickVariant(noTallAvc, AnimatedQualityPref.Q1080, tall = true, preferHigher = true)?.dropdownLabel)
+        // No variant in the codec at all: any codec, same direction rule
+        assertEquals("648x486 H.264", AnimatedQualityPref.pickVariant(listOf(v(648, 486, avc)), AnimatedQualityPref.Q486_HEVC, tall = true)?.dropdownLabel)
     }
 
     @Test

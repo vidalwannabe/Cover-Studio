@@ -150,6 +150,7 @@ class SettingsActivity : ComponentActivity() {
     private var animTall by mutableStateOf(true)
     private var animQuality by mutableStateOf(AnimatedQualityPref.Q2160_HEVC.key)
     private var animDeepSearch by mutableStateOf(false)
+    private var animFallbackUp by mutableStateOf(false)
 
     // Downloads — Static
     private var staticName by mutableStateOf(AppPrefs.DEFAULT_COVER_NAME)
@@ -209,6 +210,7 @@ class SettingsActivity : ComponentActivity() {
         animTall = AppPrefs.animTall(prefs)
         animQuality = AppPrefs.animQuality(prefs).key
         animDeepSearch = AppPrefs.animDeepSearch(prefs)
+        animFallbackUp = AppPrefs.animFallbackUp(prefs)
 
         staticName = AppPrefs.staticName(prefs)
         staticQuality = AppPrefs.staticQuality(prefs).key
@@ -268,6 +270,7 @@ class SettingsActivity : ComponentActivity() {
             .putBoolean(AppPrefs.ANIM_TALL, animTall)
             .putString(AppPrefs.ANIM_QUALITY, animQuality)
             .putBoolean(AppPrefs.ANIM_DEEP_SEARCH, animDeepSearch)
+            .putBoolean(AppPrefs.ANIM_FALLBACK_UP, animFallbackUp)
             .putString(AppPrefs.STATIC_NAME, cleanStaticName)
             .putString(AppPrefs.STATIC_QUALITY, staticQuality)
             .putString(AppPrefs.STATIC_FORMAT, staticFormat)
@@ -441,9 +444,29 @@ class SettingsActivity : ComponentActivity() {
             }
             item {
                 val entries = AnimatedQualityPref.entries
-                ChoiceRow("Default quality", null, entries.map { e -> e.label }, entries.indexOf(AnimatedQualityPref.of(animQuality)), it) { i ->
+                // Follows the aspect above; rows line up, so switching aspect keeps the equivalent option
+                ChoiceRow("Default quality", null, entries.map { e -> e.label(animTall) }, entries.indexOf(AnimatedQualityPref.of(animQuality)), it) { i ->
                     animQuality = entries[i].key; commit()
                 }
+            }
+            item {
+                SwitchRow(
+                    "Invert fallback direction",
+                    animFallbackUp,
+                    it,
+                    AnnotatedString(
+                        "When the selected quality isn't available, falls back to a better quality instead of a worse one. " +
+                            "If no better quality uses the same codec, falls back to a worse one.",
+                    ),
+                ) { v -> animFallbackUp = v; commit() }
+            }
+            item {
+                SwitchRow(
+                    "Deep search",
+                    animDeepSearch,
+                    it,
+                    AnnotatedString(AvailabilityChecker.DEEP_SEARCH_SUBTITLE),
+                ) { v -> animDeepSearch = v; commit() }
             }
             item {
                 // Albums from the last scan; the check runs in the background and shows its
@@ -484,14 +507,6 @@ class SettingsActivity : ComponentActivity() {
                         Toast.makeText(this@SettingsActivity, msg, Toast.LENGTH_SHORT).show()
                     }
                 }
-            }
-            item {
-                SwitchRow(
-                    "Deep search",
-                    animDeepSearch,
-                    it,
-                    AnnotatedString(AvailabilityChecker.DEEP_SEARCH_SUBTITLE),
-                ) { v -> animDeepSearch = v; commit() }
             }
             item {
                 val n = remember(availVersion) { AnimatedAvailability.checkedCount }

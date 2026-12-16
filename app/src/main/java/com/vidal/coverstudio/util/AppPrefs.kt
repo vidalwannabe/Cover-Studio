@@ -29,6 +29,7 @@ object AppPrefs {
     const val ANIM_QUALITY = "anim_quality"
     const val ANIM_INTRO_DONE = "anim_check_intro_done"
     const val ANIM_DEEP_SEARCH = "anim_deep_search"
+    const val ANIM_FALLBACK_UP = "anim_fallback_up"
 
     const val STATIC_NAME = "static_name"
     const val STATIC_QUALITY = "static_quality"
@@ -54,6 +55,8 @@ object AppPrefs {
         AnimatedQualityPref.of(prefs.getString(ANIM_QUALITY, AnimatedQualityPref.Q2160_HEVC.key))
     /** Extra fallbacks in every animated artwork search (card, batch and check); off by default because it's slower. */
     fun animDeepSearch(prefs: SharedPreferences): Boolean = prefs.getBoolean(ANIM_DEEP_SEARCH, false)
+    /** Invert fallback direction: a missing animated quality falls back to a bigger size instead of a smaller one. */
+    fun animFallbackUp(prefs: SharedPreferences): Boolean = prefs.getBoolean(ANIM_FALLBACK_UP, false)
 
     fun staticName(prefs: SharedPreferences): String = sanitizeCoverName(prefs.getString(STATIC_NAME, DEFAULT_COVER_NAME))
     fun staticQuality(prefs: SharedPreferences): StaticQuality =

@@ -295,6 +295,8 @@ private fun CoverCardContent(
     val defaultAnimName = rememberPref(prefs) { AppPrefs.animName(this) }
     val defaultAnimTall = rememberPref(prefs) { AppPrefs.animTall(this) }
     val defaultAnimQual = rememberPref(prefs) { AppPrefs.animQuality(this) }
+    // Settings > Invert fallback direction: a missing quality falls back to a bigger size
+    val fallbackUp = rememberPref(prefs) { AppPrefs.animFallbackUp(this) }
     // Settings > Deep search: extra fallbacks in the animated search (slower)
     val deepSearch = rememberPref(prefs) { AppPrefs.animDeepSearch(this) }
 
@@ -326,10 +328,10 @@ private fun CoverCardContent(
     }
     var animResult by remember(album.key) { mutableStateOf(initialAnimResult) }
     var selectedAnimTall by remember(album.key, defaultAnimTall) { mutableStateOf(initialAnimTall) }
-    var selectedAnimVariant by remember(album.key, defaultAnimQual) {
+    var selectedAnimVariant by remember(album.key, defaultAnimQual, fallbackUp) {
         mutableStateOf(
             initialAnimResult?.variantsFor(initialAnimTall)?.let { list ->
-                if (list.isNotEmpty()) AnimatedQualityPref.pickVariant(list, defaultAnimQual) else null
+                if (list.isNotEmpty()) AnimatedQualityPref.pickVariant(list, defaultAnimQual, initialAnimTall, fallbackUp) else null
             },
         )
     }
@@ -376,7 +378,7 @@ private fun CoverCardContent(
             }
             val currentVariants = r.variantsFor(selectedAnimTall)
             if (currentVariants.isNotEmpty() && selectedAnimVariant == null) {
-                selectedAnimVariant = AnimatedQualityPref.pickVariant(currentVariants, defaultAnimQual)
+                selectedAnimVariant = AnimatedQualityPref.pickVariant(currentVariants, defaultAnimQual, selectedAnimTall, fallbackUp)
             }
         }
     }
@@ -640,7 +642,7 @@ private fun CoverCardContent(
                                             newList.firstOrNull { it.height == nearestH && it.codecLabel == prev.codecLabel }
                                                 ?: nearestH?.let { AnimatedQualityPref.pickAtHeight(newList, it) }
                                         } else {
-                                            AnimatedQualityPref.pickVariant(newList, defaultAnimQual)
+                                            AnimatedQualityPref.pickVariant(newList, defaultAnimQual, tall, fallbackUp)
                                         }
                                     },
                                     onRetry = { animLookupGen++ },
