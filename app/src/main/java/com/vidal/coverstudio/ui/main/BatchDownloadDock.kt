@@ -108,6 +108,8 @@ private enum class TopSlot { PROGRESS, SELECTION }
 internal fun BatchDownloadDock(
     selectedAlbums: List<AlbumItem>,
     cardOpen: Boolean,
+    /** The Downloads screen covers the list: only a pick the queue waits on shows over it. */
+    downloadsOpen: Boolean,
     batchState: BatchTaskState,
     prefs: SharedPreferences,
     covers: CoverLoader,
@@ -132,25 +134,28 @@ internal fun BatchDownloadDock(
 
     // A bulk availability check (Settings, or after a scan) shows its progress here too
     val checkState by AvailabilityChecker.state.collectAsState()
-    val anyRunning = batchState.running || checkState.running
+    val checkRunning = checkState.running
+    val anyRunning = batchState.running || checkRunning
 
-    val rawDockMode = if (anyRunning) DockMode.RUNNING else DockMode.SELECTION
-    // The report is its own card above the dock: it fills in live while the batch runs and
-    // stays after it ends until closed; the dock below goes away once there's nothing to do
-    // Only once something was saved or failed: a batch that saved nothing, or whose only album was
-    // skipped, shows no report. Hidden too while the dock waits on a pick, so the grid gets the room
+    // The download queue shows its progress on the header's download button and the Downloads
+    // screen, so the dock keeps the selection while it runs: more albums join the queue from here
+    val rawDockMode = if (checkRunning) DockMode.RUNNING else DockMode.SELECTION
+    // The report is its own card above the dock: it shows once the whole queue ends and stays
+    // until closed. Only once something was saved or failed: a run that saved nothing, or whose
+    // only album was skipped, shows no report
     val reportHasResults = batchState.entries.any { it.kind == ReportKind.ANIMATED || it.kind == ReportKind.STATIC || it.kind == ReportKind.ERROR }
     val waitingOnPick = batchState.running && batchState.pick != null
-    val reportVisible = !cardOpen && reportHasResults && !waitingOnPick && (batchState.running || batchState.finished)
-    val showFirstCheckPrompt = !cardOpen && !anyRunning && checkState.firstCheckPrompt && selectedAlbums.isEmpty()
-    val mainVisible = !cardOpen && (anyRunning || showFirstCheckPrompt || selectedAlbums.isNotEmpty())
+    val reportVisible = !cardOpen && !downloadsOpen && reportHasResults && !batchState.running && batchState.finished
+    val showFirstCheckPrompt = !cardOpen && !downloadsOpen && !anyRunning && checkState.firstCheckPrompt && selectedAlbums.isEmpty()
+    val mainVisible = !cardOpen && (waitingOnPick || (!downloadsOpen && (checkRunning || showFirstCheckPrompt || selectedAlbums.isNotEmpty())))
     val visible = reportVisible || mainVisible
 
     // Freezes the content while the dock slides out, so buttons don't flicker on close
     val dockMode = rememberLastWhile(mainVisible, rawDockMode)
     val shownCount = rememberLastWhile(mainVisible && selectedAlbums.isNotEmpty(), selectedAlbums.size.coerceAtLeast(1))
-    val running = rememberLastWhile(mainVisible, anyRunning)
-    val checkingRun = rememberLastWhile(mainVisible, checkState.running && !batchState.running)
+    val running = rememberLastWhile(mainVisible, checkRunning)
+    val checkingRun = rememberLastWhile(mainVisible, checkRunning)
+    val queueRunning = batchState.running
     val shownAvailableCount = rememberLastWhile(showFirstCheckPrompt, checkState.available.coerceAtLeast(1))
 
     var stopRequested by remember { mutableStateOf(false) }
@@ -246,7 +251,7 @@ internal fun BatchDownloadDock(
 
     // Compact by default (selection header + main action row); tapping the Preferences pill expands options
     var prefsOpen by remember { mutableStateOf(false) }
-    if (selectedAlbums.isEmpty() || anyRunning || showFirstCheckPrompt || cardOpen || showDelete || picking) prefsOpen = false
+    if (selectedAlbums.isEmpty() || checkRunning || showFirstCheckPrompt || cardOpen || showDelete || picking) prefsOpen = false
     val showPrefsPill = mainVisible && !showFirstCheckPrompt && dockMode == DockMode.SELECTION && !showDelete && !picking
     BackHandler(enabled = showPrefsPill && prefsOpen) { prefsOpen = false }
 
@@ -434,7 +439,10 @@ internal fun BatchDownloadDock(
                                     running = running,
                                     stopping = running && stopRequested,
                                     enabled = true,
+                                    // While the queue runs, the albums join its end
                                     label = when {
+                                        queueRunning && coverMode == BatchCoverMode.ANIMATED -> "Queue $shownCount animated"
+                                        queueRunning -> "Queue $shownCount static"
                                         coverMode == BatchCoverMode.ANIMATED -> "Download $shownCount animated"
                                         else -> "Download $shownCount static"
                                     },
@@ -467,7 +475,7 @@ internal fun BatchDownloadDock(
                                     }
                                 }
                                 AnimatedVisibility(
-                                    visible = !running && canDelete,
+                                    visible = !running && !queueRunning && canDelete,
                                     enter = AppMotion.sideButtonEnter,
                                     exit = AppMotion.sideButtonExit,
                                 ) {
@@ -754,7 +762,7 @@ private fun CoverOptions(
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun DockMainButton(
+internal fun DockMainButton(
     running: Boolean,
     stopping: Boolean,
     enabled: Boolean,

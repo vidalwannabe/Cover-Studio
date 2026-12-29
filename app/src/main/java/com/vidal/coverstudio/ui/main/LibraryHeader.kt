@@ -6,7 +6,12 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
@@ -16,6 +21,7 @@ import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
@@ -25,6 +31,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -34,6 +41,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.material3.CircularWavyProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
@@ -115,6 +123,10 @@ internal fun PinnedLibraryHeader(
     scanning: Boolean,
     onRescan: () -> Unit,
     onOpenSettings: () -> Unit,
+    /** Download queue progress for the download button: running, then 0..1 or null while it starts. */
+    downloadsRunning: Boolean,
+    downloadsProgress: () -> Float?,
+    onOpenDownloads: () -> Unit,
     onQueryChange: (String) -> Unit,
     onSearchBoundsChanged: (Rect) -> Unit,
     onSearchFocusChanged: (Boolean) -> Unit,
@@ -217,8 +229,8 @@ internal fun PinnedLibraryHeader(
                     modifier = Modifier.weight(1f),
                 )
                 Spacer(Modifier.width(10.dp))
-                // Room for the menu button, drawn above the header so the search bar can rise beside it
-                Spacer(Modifier.size(MENU_BUTTON_SIZE))
+                // Room for the download and menu buttons, drawn above the header so the search bar can rise beside them
+                Spacer(Modifier.size(BUTTONS_WIDTH, MENU_BUTTON_SIZE))
             }
 
             AnimatedVisibility(
@@ -251,7 +263,7 @@ internal fun PinnedLibraryHeader(
                                 }
                                 val c = collapse()
                                 val t = if (meetAt > 0f) (c / meetAt).coerceIn(0f, 1f) else if (c > 0f) 1f else 0f
-                                val w = ((MENU_BUTTON_SIZE + 8.dp).toPx() * t).roundToInt()
+                                val w = ((BUTTONS_WIDTH + 8.dp).toPx() * t).roundToInt()
                                 val placeable = measurable.measure(Constraints.fixed(w, 0))
                                 layout(w, 0) { placeable.placeRelative(0, 0) }
                             },
@@ -277,6 +289,15 @@ internal fun PinnedLibraryHeader(
             }
         }
         // Fixed in place: in the title row when expanded, beside the search bar when collapsed
+        Row(
+            Modifier.align(Alignment.TopEnd).padding(top = MENU_BUTTON_TOP, end = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(BUTTON_GAP),
+        ) {
+        HeaderDownloadButton(
+            running = downloadsRunning,
+            progress = downloadsProgress,
+            onClick = onOpenDownloads,
+        )
         HeaderMenuButton(
             hasFolders = hasFolders,
             scanning = scanning,
@@ -293,14 +314,82 @@ internal fun PinnedLibraryHeader(
                 }
             },
             onOpenSettings = onOpenSettings,
-            modifier = Modifier.align(Alignment.TopEnd).padding(top = MENU_BUTTON_TOP, end = 16.dp),
         )
+        }
     }
 }
 
 private val MENU_BUTTON_SIZE = 48.dp
+private val BUTTON_GAP = 8.dp
+private val BUTTONS_WIDTH = MENU_BUTTON_SIZE * 2 + BUTTON_GAP
 private val MENU_BUTTON_TOP = 12.dp
 private val SEARCH_TOP_GAP = 8.dp
+
+/**
+ * Round download button of the header: opens the Downloads screen. While the queue runs, its
+ * icon blinks and a wavy ring around it shows the queue's progress.
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun HeaderDownloadButton(
+    running: Boolean,
+    progress: () -> Float?,
+    onClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val view = LocalView.current
+    val blink = rememberInfiniteTransition(label = "download blink")
+    val blinkAlpha by blink.animateFloat(
+        initialValue = 1f,
+        targetValue = 0.35f,
+        animationSpec = infiniteRepeatable(tween(650), RepeatMode.Reverse),
+        label = "download blink alpha",
+    )
+    val ringAlpha by animateFloatAsState(if (running) 1f else 0f, tween(200), label = "download ring")
+    val pct = progress()?.let { "${(it * 100f).roundToInt()}%" }
+    val desc = if (running) "Downloads, ${pct ?: "starting"}" else "Downloads"
+    Box(Modifier.size(MENU_BUTTON_SIZE), contentAlignment = Alignment.Center) {
+        if (running || ringAlpha > 0f) {
+            val ringModifier = Modifier.requiredSize(MENU_BUTTON_SIZE + 10.dp).graphicsLayer { alpha = ringAlpha }
+            val p = progress()
+            if (p == null) {
+                CircularWavyProgressIndicator(
+                    color = colors.primary,
+                    trackColor = colors.primary.copy(alpha = 0.2f),
+                    modifier = ringModifier,
+                )
+            } else {
+                val shown by animateFloatAsState(p.coerceIn(0f, 1f), tween(220), label = "download ring progress")
+                CircularWavyProgressIndicator(
+                    progress = { shown },
+                    color = colors.primary,
+                    trackColor = colors.primary.copy(alpha = 0.2f),
+                    modifier = ringModifier,
+                )
+            }
+        }
+        Surface(
+            onClick = {
+                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                onClick()
+            },
+            shape = CircleShape,
+            color = colors.tertiaryContainer,
+            contentColor = colors.onTertiaryContainer,
+            modifier = Modifier
+                .size(MENU_BUTTON_SIZE)
+                .semantics { contentDescription = desc },
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    painterResource(R.drawable.ic_download),
+                    contentDescription = null,
+                    modifier = Modifier.graphicsLayer { alpha = if (running) blinkAlpha else 1f },
+                )
+            }
+        }
+    }
+}
 
 private enum class HeaderMenuPage { MAIN, SORT }
 
@@ -452,7 +541,7 @@ private fun HeaderMenuItem(
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun SearchBarField(
+internal fun SearchBarField(
     query: () -> String,
     onQueryChange: (String) -> Unit,
     onSearchBoundsChanged: (Rect) -> Unit,

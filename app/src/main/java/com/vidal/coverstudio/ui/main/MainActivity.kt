@@ -118,6 +118,8 @@ class MainActivity : ComponentActivity() {
     private var tree by mutableStateOf<List<AlbumLibrary.GroupNode>>(emptyList())
     private var selectedAlbum by mutableStateOf<AlbumItem?>(null)
     private var selectedAlbumKeys by mutableStateOf<Set<String>>(emptySet())
+    /** The Downloads screen, opened from the header's download button. */
+    private var downloadsOpen by mutableStateOf(false)
     private var missingPermission by mutableStateOf(false)
 
     private var query by mutableStateOf("")
@@ -542,14 +544,14 @@ class MainActivity : ComponentActivity() {
     // ---------------------------------------------------------------- multi-selection
 
     private fun toggleAlbumSelection(key: String) {
-        if (CoverDownloadManager.batchState.value.running || AvailabilityChecker.state.value.running) return
+        if (AvailabilityChecker.state.value.running) return
         AvailabilityChecker.dismissFirstCheckPrompt()
         selectedAlbum = null
         selectedAlbumKeys = if (key in selectedAlbumKeys) selectedAlbumKeys - key else selectedAlbumKeys + key
     }
 
     private fun toggleArtistSelection(node: AlbumLibrary.GroupNode) {
-        if (CoverDownloadManager.batchState.value.running || AvailabilityChecker.state.value.running) return
+        if (AvailabilityChecker.state.value.running) return
         AvailabilityChecker.dismissFirstCheckPrompt()
         selectedAlbum = null
         val keys = node.children.map { it.row.key }
@@ -591,6 +593,7 @@ class MainActivity : ComponentActivity() {
         val scanState by ScanJob.state.collectAsStateWithLifecycle()
         val taskState by CoverDownloadManager.state.collectAsStateWithLifecycle()
         val batchState by CoverDownloadManager.batchState.collectAsStateWithLifecycle()
+        val downloadSession by CoverDownloadManager.session.collectAsStateWithLifecycle()
 
         val listState = rememberLazyListState()
         val focusManager = LocalFocusManager.current
@@ -604,6 +607,10 @@ class MainActivity : ComponentActivity() {
         }
         BackHandler(enabled = selectedAlbum == null && selectedAlbumKeys.isNotEmpty()) {
             clearSelection()
+        }
+        // Declared last so it wins over clearing the selection, which stays behind the Downloads screen
+        BackHandler(enabled = selectedAlbum == null && downloadsOpen) {
+            downloadsOpen = false
         }
 
         LaunchedEffect(Unit) {
@@ -753,7 +760,8 @@ class MainActivity : ComponentActivity() {
                 library = library,
                 activeCardAlbumKey = selectedAlbum?.key,
                 selectedAlbumKeys = selectedAlbumKeys,
-                canSelect = !batchState.running && !taskState.running && !checkState.running,
+                // Selecting stays on while the download queue runs: new albums join its end
+                canSelect = !taskState.running && !checkState.running,
                 groupByArtist = groupByArtist,
                 effectiveSort = library.effectiveSort,
                 renderTick = renderTick,
@@ -793,6 +801,16 @@ class MainActivity : ComponentActivity() {
                 scanning = scanning,
                 onRescan = { rescanFromHeader() },
                 onOpenSettings = { openSettings() },
+                downloadsRunning = batchState.running,
+                downloadsProgress = {
+                    val b = CoverDownloadManager.batchState.value
+                    if (b.total == 0 || (b.done == 0 && b.albumProgress <= 0.01f)) null
+                    else ((b.done + b.albumProgress) / b.total).coerceIn(0f, 1f)
+                },
+                onOpenDownloads = {
+                    if (searchFocused) focusManager.clearFocus(force = true)
+                    downloadsOpen = true
+                },
                 onQueryChange = {
                     listStateGen++
                     query = it
@@ -823,7 +841,18 @@ class MainActivity : ComponentActivity() {
 
             Box(Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.statusBars).background(surfaces.screen).zIndex(3f))
 
-            val showTopBtn = showScrollToTop && folders.isNotEmpty() && selectedAlbum == null && !reportExpanded
+            DownloadsScreen(
+                visible = downloadsOpen,
+                session = downloadSession,
+                batchState = batchState,
+                covers = covers,
+                nf = nf,
+                onBack = { downloadsOpen = false },
+                onOpenAlbum = { album -> openAlbum(album) },
+                modifier = Modifier.zIndex(3.2f),
+            )
+
+            val showTopBtn = showScrollToTop && folders.isNotEmpty() && selectedAlbum == null && !reportExpanded && !downloadsOpen
             val topBtnTState = animateFloatAsState(
                 targetValue = if (showTopBtn) 1f else 0f,
                 animationSpec = if (showTopBtn) AppMotion.SpatialFloat else tween(120),
@@ -872,6 +901,7 @@ class MainActivity : ComponentActivity() {
             BatchDownloadDock(
                 selectedAlbums = selectedAlbums,
                 cardOpen = selectedAlbum != null,
+                downloadsOpen = downloadsOpen,
                 batchState = batchState,
                 prefs = prefs,
                 covers = covers,

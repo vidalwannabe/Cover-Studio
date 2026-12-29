@@ -152,6 +152,19 @@ data class BatchTaskState(
     val runId: Long = 0L,
 )
 
+/** One album waiting in, or going through, the download queue. */
+data class QueuedAlbum(val id: Long, val album: AlbumItem, val mode: BatchCoverMode)
+
+/**
+ * Everything downloaded since the app opened, for the Downloads screen: finished albums in
+ * [history] (oldest first), the album going through the queue in [current] and the rest in [queue].
+ */
+data class DownloadSession(
+    val history: List<ReportEntry> = emptyList(),
+    val current: QueuedAlbum? = null,
+    val queue: List<QueuedAlbum> = emptyList(),
+)
+
 /**
  * Coordinates single-album and batch cover downloads, atomic replacement in SAF album folders, and MediaStore indexing.
  */
@@ -161,6 +174,30 @@ object CoverDownloadManager {
 
     private val _batchState = MutableStateFlow(BatchTaskState())
     val batchState: StateFlow<BatchTaskState> = _batchState.asStateFlow()
+
+    private val _session = MutableStateFlow(DownloadSession())
+    val session: StateFlow<DownloadSession> = _session.asStateFlow()
+
+    /** How one queued album is processed: the batch kind it was added with, and its options. */
+    private class BatchJob(
+        val mode: BatchCoverMode,
+        val searchingStep: String,
+        val cleanStaleTemps: Boolean,
+        val onFinish: () -> Unit,
+        val step: (app: Context, album: AlbumItem, tally: BatchTally, flag: AtomicBoolean) -> Boolean,
+    )
+
+    private class PendingAlbum(val item: QueuedAlbum, val job: BatchJob)
+
+    // Guarded by startLock
+    private val pending = ArrayDeque<PendingAlbum>()
+    private var currentPending: PendingAlbum? = null
+    private var runnerActive = false
+    private val queueSeq = AtomicLong(0L)
+
+    private fun publishQueueLocked() {
+        _session.update { it.copy(current = currentPending?.item, queue = pending.map { p -> p.item }) }
+    }
 
     internal val startLock = Any()
     fun isBusy(): Boolean = _state.value.running || _batchState.value.running
@@ -178,8 +215,14 @@ object CoverDownloadManager {
         cancelFlag.set(true)
     }
 
+    /** Stops the album going through the queue and drops the albums still waiting. */
     fun stopBatch() {
-        batchCancelFlag.set(true)
+        synchronized(startLock) {
+            batchCancelFlag.set(true)
+            pending.clear()
+            publishQueueLocked()
+            _batchState.update { if (it.running) it.copy(total = it.done + if (currentPending != null) 1 else 0) else it }
+        }
         pendingPick?.complete(null)
     }
 
@@ -552,11 +595,13 @@ object CoverDownloadManager {
     }
 
     /**
-     * Shared run of a batch: takes the start lock, keeps the foreground service up and, on its own
-     * thread, calls [step] for each album until the list ends or the user stops it. [step] fills
-     * the tally and returns false to stop right away (the album isn't counted as done). An error
-     * thrown by [step] goes into the report. At the end [onFinish] runs, the state shows the
-     * totals and the notification gives a summary.
+     * Adds [albums] to the download queue, each processed by [step]. Albums already waiting or going
+     * through the queue in the same [mode] aren't added twice. With no queue running, a new run
+     * starts: it takes the start lock, keeps the foreground service up and, on its own thread, takes
+     * albums until the queue empties or the user stops it. [step] fills the tally and returns false
+     * to stop right away (the album isn't counted as done). An error thrown by [step] goes into the
+     * report. Each finished album joins the session history. When the run ends, the [onFinish] of
+     * every kind it went through runs, the state shows the totals and the notification a summary.
      */
     private fun runBatch(
         ctx: Context,
@@ -568,89 +613,149 @@ object CoverDownloadManager {
         step: (app: Context, album: AlbumItem, tally: BatchTally, flag: AtomicBoolean) -> Boolean,
     ) {
         if (albums.isEmpty()) return
-        val flag = AtomicBoolean(false)
-        val runId: Long
+        val job = BatchJob(mode, searchingStep, cleanStaleTemps, onFinish, step)
+        val flag: AtomicBoolean
         synchronized(startLock) {
-            if (isBusy() || AvailabilityChecker.state.value.running) return
+            if (_state.value.running || AvailabilityChecker.state.value.running) return
+            val busy = buildSet {
+                currentPending?.let { add(it.item.album.key to it.item.mode) }
+                for (p in pending) add(p.item.album.key to p.item.mode)
+            }
+            val added = albums
+                .filter { (it.key to mode) !in busy }
+                .distinctBy { it.key }
+                .map { PendingAlbum(QueuedAlbum(queueSeq.incrementAndGet(), it, mode), job) }
+            if (added.isEmpty()) return
+            pending.addAll(added)
+            if (runnerActive) {
+                _batchState.update { it.copy(total = it.total + added.size) }
+                publishQueueLocked()
+                return
+            }
+            runnerActive = true
+            flag = AtomicBoolean(false)
             batchCancelFlag = flag
-            runId = runSeq.incrementAndGet()
             _batchState.value = BatchTaskState(
                 running = true,
                 finished = false,
                 mode = mode,
                 done = 0,
-                total = albums.size,
-                currentAlbum = albums.first().albumName,
+                total = added.size,
+                currentAlbum = added.first().item.album.albumName,
                 currentStep = "Starting…",
-                runId = runId,
+                runId = runSeq.incrementAndGet(),
             )
+            publishQueueLocked()
         }
         val app = ctx.applicationContext
         CoverDownloadService.start(app)
-        Thread {
-            if (cleanStaleTemps) cleanupStaleTemps(app)
-            val tally = BatchTally(albums.size)
-            try {
-                for (album in albums) {
-                    if (flag.get()) break
-                    _batchState.update {
-                        it.copy(
-                            done = tally.done,
-                            albumProgress = 0f,
-                            currentAlbum = album.albumName,
-                            currentStep = searchingStep,
-                        )
-                    }
-                    CoverDownloadService.update(app, force = true)
-                    try {
-                        if (!step(app, album, tally, flag)) break
-                    } catch (e: Throwable) {
-                        if (flag.get()) break
-                        CrashLog.note(app, e)
-                        tally.failed++
-                        tally.entries += ReportEntry(album, ReportKind.ERROR, note = e.message ?: "Download failed")
-                    }
-                    tally.done++
-                    _batchState.update {
-                        it.copy(
-                            done = tally.done, albumProgress = 0f, saved = tally.saved, notFound = tally.notFound,
-                            failed = tally.failed, skipped = tally.skipped, entries = tally.entries.toList(),
-                        )
-                    }
+        Thread { runQueue(app, flag) }.start()
+    }
+
+    private fun runQueue(app: Context, flag: AtomicBoolean) {
+        val tally = BatchTally(16)
+        val jobs = LinkedHashSet<BatchJob>()
+        var cleaned = false
+        while (true) {
+            val next = synchronized(startLock) {
+                val n = if (flag.get()) null else pending.removeFirstOrNull()
+                currentPending = n
+                if (n == null) {
+                    finishQueueLocked(app, tally, jobs, flag)
+                    null
+                } else {
+                    publishQueueLocked()
+                    n
                 }
-            } finally {
-                onFinish()
-                val cancelled = flag.get()
-                _batchState.update {
-                    it.copy(
-                        running = false,
-                        finished = true,
-                        done = tally.done,
-                        currentAlbum = "",
-                        currentStep = "",
-                        saved = tally.saved,
-                        notFound = tally.notFound,
-                        failed = tally.failed,
-                        skipped = tally.skipped,
-                        cancelled = cancelled,
-                        albumProgress = 0f,
-                        entries = tally.entries.toList(),
-                        pick = null,
-                    )
-                }
-                val parts = mutableListOf("${tally.saved} saved")
-                if (tally.skipped > 0) parts += "${tally.skipped} skipped"
-                if (tally.notFound > 0) parts += "${tally.notFound} not found"
-                if (tally.failed > 0) parts += "${tally.failed} failed"
-                val what = if (mode == BatchCoverMode.ANIMATED) "Animated artwork" else "Static covers"
-                CoverDownloadService.finish(
-                    app,
-                    doneTitle = if (cancelled) "$what stopped" else "$what finished",
-                    doneText = parts.joinToString("  ·  "),
-                    hasError = tally.failed > 0,
+            } ?: break
+            jobs += next.job
+            if (next.job.cleanStaleTemps && !cleaned) {
+                cleaned = true
+                cleanupStaleTemps(app)
+            }
+            val album = next.item.album
+            _batchState.update {
+                it.copy(
+                    mode = next.item.mode,
+                    done = tally.done,
+                    albumProgress = 0f,
+                    currentAlbum = album.albumName,
+                    currentStep = next.job.searchingStep,
                 )
             }
-        }.start()
+            CoverDownloadService.update(app, force = true)
+            val before = tally.entries.size
+            var keepGoing = true
+            try {
+                keepGoing = next.job.step(app, album, tally, flag)
+            } catch (e: Throwable) {
+                if (flag.get()) {
+                    keepGoing = false
+                } else {
+                    CrashLog.note(app, e)
+                    tally.failed++
+                    tally.entries += ReportEntry(album, ReportKind.ERROR, note = e.message ?: "Download failed")
+                }
+            }
+            val newEntries = tally.entries.subList(before, tally.entries.size).toList()
+            if (newEntries.isNotEmpty()) _session.update { it.copy(history = it.history + newEntries) }
+            if (!keepGoing) {
+                // Stopped mid-album: it isn't counted, and the loop ends the run on its next turn
+                flag.set(true)
+                continue
+            }
+            tally.done++
+            _batchState.update {
+                it.copy(
+                    done = tally.done, albumProgress = 0f, saved = tally.saved, notFound = tally.notFound,
+                    failed = tally.failed, skipped = tally.skipped, entries = tally.entries.toList(),
+                )
+            }
+        }
+        for (job in jobs) runCatching { job.onFinish() }
+    }
+
+    /** Ends the run once the queue is empty or stopped; holds startLock so a new run can't overlap. */
+    private fun finishQueueLocked(app: Context, tally: BatchTally, jobs: Set<BatchJob>, flag: AtomicBoolean) {
+        pending.clear()
+        currentPending = null
+        runnerActive = false
+        publishQueueLocked()
+        val cancelled = flag.get()
+        _batchState.update {
+            it.copy(
+                running = false,
+                finished = true,
+                done = tally.done,
+                total = maxOf(it.total, tally.done),
+                currentAlbum = "",
+                currentStep = "",
+                saved = tally.saved,
+                notFound = tally.notFound,
+                failed = tally.failed,
+                skipped = tally.skipped,
+                cancelled = cancelled,
+                albumProgress = 0f,
+                entries = tally.entries.toList(),
+                pick = null,
+            )
+        }
+        val parts = mutableListOf("${tally.saved} saved")
+        if (tally.skipped > 0) parts += "${tally.skipped} skipped"
+        if (tally.notFound > 0) parts += "${tally.notFound} not found"
+        if (tally.failed > 0) parts += "${tally.failed} failed"
+        val modes = jobs.map { it.mode }.toSet()
+        val what = when (modes.singleOrNull()) {
+            BatchCoverMode.ANIMATED -> "Animated artwork"
+            BatchCoverMode.STATIC -> "Static covers"
+            null -> "Downloads"
+        }
+        CoverDownloadService.finish(
+            app,
+            doneTitle = if (cancelled) "$what stopped" else "$what finished",
+            doneText = parts.joinToString("  ·  "),
+            hasError = tally.failed > 0,
+        )
     }
 
     /**

@@ -262,7 +262,8 @@ internal fun CoverReportContent(
                 exit = fadeOut(tween(100)),
             ) {
                 IconButton(
-                    onClick = { if (openKind != null) openKind = null else onClose() },
+                    // Closes on the first tap; only a report still filling in just folds its list
+                    onClick = { if (running) openKind = null else onClose() },
                     shapes = IconButtonDefaults.shapes(),
                     modifier = Modifier.size(40.dp),
                 ) {
