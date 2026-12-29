@@ -8,7 +8,7 @@ echo "sdk.dir=$ANDROID_HOME" > local.properties
 VER=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
 NAME="cover_studio_${VER}.apk"
 
-./gradlew --no-daemon clean assembleRelease
+./gradlew --no-daemon assembleRelease
 APK="app/build/outputs/apk/release/$NAME"
 mv app/build/outputs/apk/release/cover_studio-release.apk "$APK"
 
