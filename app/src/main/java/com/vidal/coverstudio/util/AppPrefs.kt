@@ -52,7 +52,7 @@ object AppPrefs {
     fun animName(prefs: SharedPreferences): String = sanitizeCoverName(prefs.getString(ANIM_NAME, DEFAULT_COVER_NAME))
     fun animTall(prefs: SharedPreferences): Boolean = prefs.getBoolean(ANIM_TALL, true)
     fun animQuality(prefs: SharedPreferences): AnimatedQualityPref =
-        AnimatedQualityPref.of(prefs.getString(ANIM_QUALITY, AnimatedQualityPref.Q2160_HEVC.key))
+        AnimatedQualityPref.of(prefs.getString(ANIM_QUALITY, AnimatedQualityPref.Q1920_HEVC.key))
     /** Extra fallbacks in every animated artwork search (card, batch and check); off by default because it's slower. */
     fun animDeepSearch(prefs: SharedPreferences): Boolean = prefs.getBoolean(ANIM_DEEP_SEARCH, false)
     /** Invert fallback direction: a missing animated quality falls back to a bigger size instead of a smaller one. */

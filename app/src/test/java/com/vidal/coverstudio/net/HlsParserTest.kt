@@ -39,7 +39,7 @@ class HlsParserTest {
         assertEquals("1080x1080 H.264", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.Q1080, tall = false)?.dropdownLabel)
         assertEquals("768x768 H.264", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.Q768, tall = false)?.dropdownLabel)
         assertEquals("2160x2160 HEVC", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.BEST, tall = false)?.dropdownLabel)
-        assertEquals(AnimatedQualityPref.Q2160_HEVC, AnimatedQualityPref.of(null))
+        assertEquals(AnimatedQualityPref.Q1920_HEVC, AnimatedQualityPref.of(null))
         assertEquals("1080x1080 HEVC", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.Q1080_HEVC, tall = false)?.dropdownLabel)
         assertEquals("2160x2160 HEVC", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.Q2160_HEVC, tall = false)?.dropdownLabel)
         // Missing 1920: smaller by default, bigger when inverted, same codec

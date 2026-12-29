@@ -36,7 +36,8 @@ enum class AnimatedQualityPref(
         sizesFor(tall).firstOrNull()?.let { "${it.height}x${it.width} $codec" } ?: "Best available"
 
     companion object {
-        fun of(key: String?) = entries.firstOrNull { it.key == key } ?: Q2160_HEVC
+        /** Default: 2216x1662 HEVC in Tall, 1920x1920 HEVC in Square. */
+        fun of(key: String?) = entries.firstOrNull { it.key == key } ?: Q1920_HEVC
 
         /**
          * Picks the variant for [pref] among [variants] of one aspect ([tall]). An exact size in the

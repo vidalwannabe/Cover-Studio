@@ -148,7 +148,7 @@ class SettingsActivity : ComponentActivity() {
     // Downloads — Animated
     private var animName by mutableStateOf(AppPrefs.DEFAULT_COVER_NAME)
     private var animTall by mutableStateOf(true)
-    private var animQuality by mutableStateOf(AnimatedQualityPref.Q2160_HEVC.key)
+    private var animQuality by mutableStateOf(AnimatedQualityPref.Q1920_HEVC.key)
     private var animDeepSearch by mutableStateOf(false)
     private var animFallbackUp by mutableStateOf(false)
 
