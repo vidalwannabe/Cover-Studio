@@ -24,6 +24,7 @@ object AppPrefs {
     const val SORT_ASC = "sortAsc"
     const val MEDIA_PERM_ASKED = "mediaPermAsked"
     const val AUTO_UPDATE = "autoUpdate"
+    const val NOTES_SEEN = "notesSeen"
 
     const val ANIM_NAME = "anim_name"
     const val ANIM_TALL = "anim_tall"

@@ -101,6 +101,7 @@ import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.withContext
 import com.vidal.coverstudio.ui.UpdateDialog
+import com.vidal.coverstudio.ui.WhatsNewDialog
 import com.vidal.coverstudio.update.Updater
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -241,7 +242,7 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            AppTheme(appearance) { Screen(); UpdateDialog() }
+            AppTheme(appearance) { Screen(); WhatsNewDialog(); UpdateDialog() }
         }
     }
 
