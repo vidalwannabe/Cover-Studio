@@ -6,7 +6,7 @@ data class AnimatedSize(val height: Int, val width: Int)
 
 /**
  * Default animated quality: one row per tier, with its size in each aspect plus a codec. Labels
- * follow the album card (`[height]x[width] [codec]`). Square and Tall rows line up, so switching
+ * follow the album card (`[height]x[width] [codec] MP4`). Square and Tall rows line up, so switching
  * the aspect keeps the equivalent option. Entry names follow the Square size; stored keys are the
  * ones older versions saved, so existing preferences keep their meaning.
  *
@@ -34,7 +34,7 @@ enum class AnimatedQualityPref(
     fun sizesFor(tall: Boolean): List<AnimatedSize> = if (tall) tallSizes else squareSizes
 
     fun label(tall: Boolean): String =
-        sizesFor(tall).firstOrNull()?.let { "${it.height}x${it.width} $codec" } ?: "Best available"
+        sizesFor(tall).firstOrNull()?.let { "${it.height}x${it.width} $codec MP4" } ?: "Best available"
 
     companion object {
         /** Default: 2216x1662 HEVC in Tall, 1920x1920 HEVC in Square. */

@@ -28,7 +28,7 @@ class HlsParserTest {
 
         val variants = HlsParser.parseMaster("https://mvod.itunes.apple.com/master.m3u8", master)
         assertEquals(
-            listOf("2160x2160 HEVC", "1080x1080 H.264", "1080x1080 HEVC", "768x768 H.264", "768x768 HEVC"),
+            listOf("2160x2160 HEVC MP4", "1080x1080 H.264 MP4", "1080x1080 HEVC MP4", "768x768 H.264 MP4", "768x768 HEVC MP4"),
             variants.map { it.dropdownLabel },
         )
         assertEquals("2160p (4K)", variants[0].qualityLabel)
@@ -36,18 +36,18 @@ class HlsParserTest {
         assertEquals("https://example.com/768_avc.m3u8", variants[3].streamUrl)
 
         // Exact size in the requested codec
-        assertEquals("1080x1080 H.264", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.Q1080, tall = false)?.dropdownLabel)
-        assertEquals("768x768 H.264", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.Q768, tall = false)?.dropdownLabel)
-        assertEquals("2160x2160 HEVC", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.BEST, tall = false)?.dropdownLabel)
+        assertEquals("1080x1080 H.264 MP4", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.Q1080, tall = false)?.dropdownLabel)
+        assertEquals("768x768 H.264 MP4", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.Q768, tall = false)?.dropdownLabel)
+        assertEquals("2160x2160 HEVC MP4", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.BEST, tall = false)?.dropdownLabel)
         assertEquals(AnimatedQualityPref.Q1920_HEVC, AnimatedQualityPref.of(null))
-        assertEquals("1080x1080 HEVC", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.Q1080_HEVC, tall = false)?.dropdownLabel)
-        assertEquals("2160x2160 HEVC", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.Q2160_HEVC, tall = false)?.dropdownLabel)
+        assertEquals("1080x1080 HEVC MP4", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.Q1080_HEVC, tall = false)?.dropdownLabel)
+        assertEquals("2160x2160 HEVC MP4", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.Q2160_HEVC, tall = false)?.dropdownLabel)
         // Missing 1920: smaller by default, bigger when inverted, same codec
-        assertEquals("1080x1080 HEVC", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.Q1920_HEVC, tall = false)?.dropdownLabel)
-        assertEquals("2160x2160 HEVC", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.Q1920_HEVC, tall = false, preferHigher = true)?.dropdownLabel)
+        assertEquals("1080x1080 HEVC MP4", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.Q1920_HEVC, tall = false)?.dropdownLabel)
+        assertEquals("2160x2160 HEVC MP4", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.Q1920_HEVC, tall = false, preferHigher = true)?.dropdownLabel)
         // Nothing smaller in the codec: turns to the bigger side
-        assertEquals("768x768 HEVC", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.Q486_HEVC, tall = false)?.dropdownLabel)
-        assertEquals("768x768 H.264", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.Q486, tall = false)?.dropdownLabel)
+        assertEquals("768x768 HEVC MP4", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.Q486_HEVC, tall = false)?.dropdownLabel)
+        assertEquals("768x768 H.264 MP4", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.Q486, tall = false)?.dropdownLabel)
     }
 
     @Test
@@ -58,26 +58,26 @@ class HlsParserTest {
         // Like GUTS: no 2216x1662, no 1440x1080 HEVC, no 1108x830
         val variants = listOf(v(2732, 2048, hevc), v(1438, 1078, avc), v(1438, 1078, hevc), v(1106, 830, avc), v(648, 486, avc))
 
-        assertEquals("1440x1080 HEVC", AnimatedQualityPref.Q1080_HEVC.label(tall = true))
-        assertEquals("1080x1080 HEVC", AnimatedQualityPref.Q1080_HEVC.label(tall = false))
+        assertEquals("1440x1080 HEVC MP4", AnimatedQualityPref.Q1080_HEVC.label(tall = true))
+        assertEquals("1080x1080 HEVC MP4", AnimatedQualityPref.Q1080_HEVC.label(tall = false))
         assertEquals("Best available", AnimatedQualityPref.BEST.label(tall = true))
         // Near-identical stand-ins count as the same option
-        assertEquals("1438x1078 HEVC", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.Q1080_HEVC, tall = true, preferHigher = true)?.dropdownLabel)
-        assertEquals("1106x830 H.264", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.Q768, tall = true)?.dropdownLabel)
+        assertEquals("1438x1078 HEVC MP4", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.Q1080_HEVC, tall = true, preferHigher = true)?.dropdownLabel)
+        assertEquals("1106x830 H.264 MP4", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.Q768, tall = true)?.dropdownLabel)
         // Missing 2216x1662 HEVC
-        assertEquals("1438x1078 HEVC", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.Q1920_HEVC, tall = true)?.dropdownLabel)
-        assertEquals("2732x2048 HEVC", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.Q1920_HEVC, tall = true, preferHigher = true)?.dropdownLabel)
+        assertEquals("1438x1078 HEVC MP4", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.Q1920_HEVC, tall = true)?.dropdownLabel)
+        assertEquals("2732x2048 HEVC MP4", AnimatedQualityPref.pickVariant(variants, AnimatedQualityPref.Q1920_HEVC, tall = true, preferHigher = true)?.dropdownLabel)
         // Inverted, but no bigger H.264: turns to the smaller side and keeps the codec
         val noTallAvc = listOf(v(2732, 2048, hevc), v(1106, 830, avc))
-        assertEquals("1106x830 H.264", AnimatedQualityPref.pickVariant(noTallAvc, AnimatedQualityPref.Q1080, tall = true, preferHigher = true)?.dropdownLabel)
+        assertEquals("1106x830 H.264 MP4", AnimatedQualityPref.pickVariant(noTallAvc, AnimatedQualityPref.Q1080, tall = true, preferHigher = true)?.dropdownLabel)
         // No variant in the codec at all: any codec, same direction rule
-        assertEquals("648x486 H.264", AnimatedQualityPref.pickVariant(listOf(v(648, 486, avc)), AnimatedQualityPref.Q486_HEVC, tall = true)?.dropdownLabel)
+        assertEquals("648x486 H.264 MP4", AnimatedQualityPref.pickVariant(listOf(v(648, 486, avc)), AnimatedQualityPref.Q486_HEVC, tall = true)?.dropdownLabel)
     }
 
     @Test
     fun dropdownLabelPutsHeightFirst() {
         val tall = AnimatedVariant(width = 1080, height = 1920, bitrate = 1, codecs = "avc1.640028", streamUrl = "u")
-        assertEquals("1920x1080 H.264", tall.dropdownLabel)
+        assertEquals("1920x1080 H.264 MP4", tall.dropdownLabel)
     }
 
     @Test
@@ -117,9 +117,9 @@ class HlsParserTest {
     fun switchingAspectKeepsTheNearestSizeAndTheCodec() {
         fun v(h: Int, w: Int, codecs: String) = AnimatedVariant(width = w, height = h, bitrate = 1, codecs = codecs, streamUrl = "https://x/$h-$codecs")
         val tall = listOf(v(2732, 2048, "hvc1"), v(1440, 1080, "avc1"), v(1440, 1080, "hvc1"), v(648, 486, "avc1"))
-        assertEquals("1440x1080 HEVC", AnimatedQualityPref.pickLike(tall, v(1080, 1080, "hvc1"))?.dropdownLabel)
-        assertEquals("1440x1080 H.264", AnimatedQualityPref.pickLike(tall, v(1080, 1080, "avc1"))?.dropdownLabel)
-        assertEquals("648x486 H.264", AnimatedQualityPref.pickLike(tall, v(486, 486, "hvc1"))?.dropdownLabel)
+        assertEquals("1440x1080 HEVC MP4", AnimatedQualityPref.pickLike(tall, v(1080, 1080, "hvc1"))?.dropdownLabel)
+        assertEquals("1440x1080 H.264 MP4", AnimatedQualityPref.pickLike(tall, v(1080, 1080, "avc1"))?.dropdownLabel)
+        assertEquals("648x486 H.264 MP4", AnimatedQualityPref.pickLike(tall, v(486, 486, "hvc1"))?.dropdownLabel)
         assertEquals(null, AnimatedQualityPref.pickLike(emptyList(), v(486, 486, "hvc1")))
 
         val onlyTall = AnimatedArtworkResult("a", "b", null, "https://x", emptyList(), tall)

@@ -84,6 +84,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.lerp
@@ -465,6 +466,8 @@ private fun HeaderMenuButton(
         DropdownMenu(
             expanded = open,
             onDismissRequest = { open = false },
+            // Opens clear of the button instead of touching it
+            offset = DpOffset(0.dp, 8.dp),
             shape = RoundedCornerShape(24.dp),
             containerColor = surfaces.card,
         ) {
@@ -549,7 +552,7 @@ private fun HeaderMenuItem(
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-internal fun SearchBarField(
+private fun SearchBarField(
     query: () -> String,
     onQueryChange: (String) -> Unit,
     onSearchBoundsChanged: (Rect) -> Unit,

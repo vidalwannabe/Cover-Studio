@@ -25,9 +25,9 @@ data class AnimatedVariant(
     val isAvc: Boolean
         get() = codecs.startsWith("avc1", ignoreCase = true)
 
-    /** Quality selector label: `[height]x[width] [codec]`, for example `2160x2160 HEVC`. */
+    /** Quality selector label: `[height]x[width] [codec] MP4`, for example `2160x2160 HEVC MP4`. */
     val dropdownLabel: String
-        get() = "${height}x${width} $codecLabel"
+        get() = "${height}x${width} $codecLabel MP4"
 }
 
 sealed class HlsMedia {

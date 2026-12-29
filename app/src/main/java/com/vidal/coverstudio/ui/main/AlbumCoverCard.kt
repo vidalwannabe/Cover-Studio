@@ -828,7 +828,7 @@ private fun AnimatedPreferencesSection(
             exit = AppMotion.shrinkVertical(Alignment.Top),
         ) {
             Column(Modifier.fillMaxWidth()) {
-                // Quality ('[height]x[width] [codec]') 3/5 | Aspect ('Square'/'Tall') 2/5
+                // Quality ('[height]x[width] [codec] MP4') 3/5 | Aspect ('Square'/'Tall') 2/5
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     PickerDropdownButton(
                         label = effectiveVariant?.dropdownLabel ?: if (loading) "Loading…" else "Quality",

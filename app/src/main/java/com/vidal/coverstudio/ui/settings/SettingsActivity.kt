@@ -537,7 +537,6 @@ class SettingsActivity : ComponentActivity() {
 
     @Composable
     private fun AboutPage() {
-        // Same layout as TTML Studio: an Updates group above the About card
         val linkColor = MaterialTheme.colorScheme.primary
         val releasesLink = remember(linkColor) {
             buildAnnotatedString {
@@ -549,12 +548,12 @@ class SettingsActivity : ComponentActivity() {
                 ) { append("GitHub release page") }
             }
         }
+        Header("About")
+        AboutCard()
         Header("Updates")
         Group {
             item { SwitchRow("Auto update", autoUpdate, it, releasesLink) { v -> autoUpdate = v; commit() } }
         }
-        Header("About")
-        AboutCard()
         Header("Credits")
         Group {
             CREDITS.forEach { c -> item { CreditRow(c, it) } }
@@ -931,7 +930,6 @@ class SettingsActivity : ComponentActivity() {
         fun link(label: String, url: String) = withLink(LinkAnnotation.Url(url, style)) { append(label) }
         append("Designed by ")
         link("vidalwannabe", "https://github.com/vidalwannabe")
-        append("\nMade with Opus 5.5 and Neon 4")
     }
 }
 
