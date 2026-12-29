@@ -5,9 +5,9 @@ import android.content.SharedPreferences
 import com.vidal.coverstudio.model.AlbumItem
 import com.vidal.coverstudio.model.Track
 import com.vidal.coverstudio.util.AppPrefs
+import com.vidal.coverstudio.util.daemonThreads
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
-import java.util.concurrent.ThreadFactory
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -26,9 +26,7 @@ object AnimatedAvailability {
     private const val SAVE_DEBOUNCE_MS = 1500L
 
     private var prefs: SharedPreferences? = null
-    private val saveExecutor = Executors.newSingleThreadScheduledExecutor(ThreadFactory { r ->
-        Thread(r, "avail-save").apply { isDaemon = true }
-    })
+    private val saveExecutor = Executors.newSingleThreadScheduledExecutor(daemonThreads("avail-save"))
     private var pendingSave: ScheduledFuture<*>? = null
     private val stateLock = Any()
 
@@ -47,7 +45,7 @@ object AnimatedAvailability {
 
     fun init(ctx: Context) {
         if (prefs != null) return
-        val p = ctx.applicationContext.getSharedPreferences(AppPrefs.PREFS_NAME, Context.MODE_PRIVATE)
+        val p = AppPrefs.of(ctx)
         prefs = p
         _missing.value = p.getStringSet(KEY_MISSING, emptySet()).orEmpty().toSet()
         _available.value = p.getStringSet(KEY_AVAILABLE, emptySet()).orEmpty().toSet()

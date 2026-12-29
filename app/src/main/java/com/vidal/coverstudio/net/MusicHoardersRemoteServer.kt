@@ -1,5 +1,6 @@
 package com.vidal.coverstudio.net
 
+import com.vidal.coverstudio.util.daemonThreads
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.OutputStream
@@ -11,7 +12,6 @@ import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
-import java.util.concurrent.ThreadFactory
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONObject
@@ -39,27 +39,25 @@ internal sealed class PickValidation {
 class MusicHoardersRemoteServer(
     private val onPick: (PickedAnimatedCover) -> Unit,
     private val timeoutMs: Long = 10 * 60_000L,
+    /** Runs when [timeoutMs] passes without a pick, after the server stops. */
+    private val onTimeout: () -> Unit = {},
 ) {
-    private val serverSocket: ServerSocket = bindLoopbackSocket()
+    private val serverSocket = ServerSocket(0, 16, InetAddress.getLoopbackAddress())
     val port: Int = serverSocket.localPort
 
     private val stopped = AtomicBoolean(false)
     private val picked = AtomicBoolean(false)
     private val closeLatch = CountDownLatch(1)
     private val openSockets = Collections.synchronizedSet(HashSet<Socket>())
-    private val workerPool = Executors.newCachedThreadPool(ThreadFactory { r ->
-        Thread(r, "mh-remote-client").apply { isDaemon = true }
-    })
-    private val scheduler = Executors.newSingleThreadScheduledExecutor(ThreadFactory { r ->
-        Thread(r, "mh-remote-timer").apply { isDaemon = true }
-    })
+    private val workerPool = Executors.newCachedThreadPool(daemonThreads("mh-remote-client"))
+    private val scheduler = Executors.newSingleThreadScheduledExecutor(daemonThreads("mh-remote-timer"))
 
     init {
-        scheduler.schedule({ stop() }, timeoutMs, TimeUnit.MILLISECONDS)
-        Thread({ acceptLoop() }, "mh-remote-accept").apply {
-            isDaemon = true
-            start()
-        }
+        scheduler.schedule({
+            stop()
+            if (!picked.get()) runCatching(onTimeout)
+        }, timeoutMs, TimeUnit.MILLISECONDS)
+        daemonThreads("mh-remote-accept").newThread(::acceptLoop).start()
     }
 
     private fun acceptLoop() {
@@ -74,7 +72,8 @@ class MusicHoardersRemoteServer(
                 break
             }
             openSockets.add(client)
-            workerPool.execute { handleClient(client) }
+            // Refused when stop() got in between
+            runCatching { workerPool.execute { handleClient(client) } }.onFailure { runCatching { client.close() } }
         }
     }
 
@@ -121,22 +120,10 @@ class MusicHoardersRemoteServer(
                 req.method == "POST" && req.path == "/remote/pick" -> {
                     when (val validation = parseAnimatedPick(req.body)) {
                         is PickValidation.Rejected -> {
-                            writeResponse(
-                                out = out,
-                                status = "400 Bad Request",
-                                origin = origin,
-                                contentType = "text/plain; charset=utf-8",
-                                body = validation.message.toByteArray(Charsets.UTF_8),
-                            )
+                            writeText(out, "400 Bad Request", origin, validation.message)
                         }
                         is PickValidation.Valid -> {
-                            writeResponse(
-                                out = out,
-                                status = "200 OK",
-                                origin = origin,
-                                contentType = "text/plain; charset=utf-8",
-                                body = "ok".toByteArray(Charsets.UTF_8),
-                            )
+                            writeText(out, "200 OK", origin, "ok")
                             runCatching { socket.close() }
                             if (picked.compareAndSet(false, true)) {
                                 runCatching { onPick(validation.pick) }
@@ -148,13 +135,7 @@ class MusicHoardersRemoteServer(
                     }
                 }
                 else -> {
-                    writeResponse(
-                        out = out,
-                        status = "404 Not Found",
-                        origin = origin,
-                        contentType = "text/plain; charset=utf-8",
-                        body = "Not Found".toByteArray(Charsets.UTF_8),
-                    )
+                    writeText(out, "404 Not Found", origin, "Not Found")
                 }
             }
         } catch (_: Throwable) {
@@ -168,12 +149,15 @@ class MusicHoardersRemoteServer(
         if (!stopped.compareAndSet(false, true)) return
         closeLatch.countDown()
         runCatching { serverSocket.close() }
-        val snapshot = synchronized(openSockets) { openSockets.toList() }
-        for (s in snapshot) {
-            runCatching { s.close() }
-        }
-        runCatching { scheduler.shutdownNow() }
-        runCatching { workerPool.shutdownNow() }
+        // Off the caller's thread: an open /lifeline gets a moment to say goodbye, which tells the
+        // page to close, before whatever is still connected is cut
+        daemonThreads("mh-remote-stop").newThread {
+            workerPool.shutdown()
+            runCatching { workerPool.awaitTermination(500, TimeUnit.MILLISECONDS) }
+            for (s in synchronized(openSockets) { openSockets.toList() }) runCatching { s.close() }
+            workerPool.shutdownNow()
+            scheduler.shutdownNow()
+        }.start()
     }
 
     private data class HttpRequest(
@@ -249,6 +233,9 @@ class MusicHoardersRemoteServer(
         append("Vary: Origin\r\n")
     }
 
+    private fun writeText(out: OutputStream, status: String, origin: String?, text: String) =
+        writeResponse(out, status, origin, "text/plain; charset=utf-8", body = text.toByteArray(Charsets.UTF_8))
+
     private fun writeResponse(
         out: OutputStream,
         status: String,
@@ -274,15 +261,6 @@ class MusicHoardersRemoteServer(
         private const val ALLOWED_ORIGIN = "https://covers.musichoarders.xyz"
         private const val MAX_HEADER_BYTES = 32 * 1024
         private const val MAX_BODY_BYTES = 1024 * 1024
-
-        private fun bindLoopbackSocket(): ServerSocket {
-            val loopback = InetAddress.getLoopbackAddress()
-            val first = ServerSocket(0, 16, loopback)
-            if (first.localPort > 1024) return first
-            val second = ServerSocket(0, 16, loopback)
-            runCatching { first.close() }
-            return second
-        }
 
         fun buildPickerUrl(
             artist: String,

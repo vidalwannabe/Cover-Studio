@@ -4,11 +4,15 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import com.vidal.coverstudio.ui.theme.appVersionName
+import android.provider.Settings
+import android.widget.Toast
+import com.vidal.coverstudio.BuildConfig
+import com.vidal.coverstudio.net.Net
+import com.vidal.coverstudio.net.optNonBlank
 import com.vidal.coverstudio.util.AppPrefs
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONObject
@@ -23,7 +27,7 @@ object Updater {
 
     private const val API = "https://api.github.com/repos/vidalwannabe/Cover-Studio/releases/latest"
 
-    class Release(val version: String, val apkUrl: String, val notes: String)
+    class Release(val version: String, val apkUrl: String)
 
     /** The newer version offered and the installed one (for the dialog text). */
     class Offer(val release: Release, val current: String)
@@ -49,7 +53,7 @@ object Updater {
         recreating = false
         if (came && pending != null && !a.packageManager.canRequestPackageInstalls()) pending = null
         if (!came || pending != null) return
-        if (!AppPrefs.autoUpdate(a.getSharedPreferences(AppPrefs.PREFS_NAME, Context.MODE_PRIVATE))) return
+        if (!AppPrefs.autoUpdate(AppPrefs.of(a))) return
         checkAndOffer(a, quiet = true)
     }
 
@@ -58,6 +62,7 @@ object Updater {
         if (started > 0) started--
         if (a.isChangingConfigurations) recreating = true
     }
+
     /** Downloaded APK waiting for the permission to install apps from this source. */
     @Volatile var pending: File? = null
 
@@ -65,7 +70,7 @@ object Updater {
      * Compares versions by dot-separated numeric parts ("2.28" > "2.2" because 28 > 2;
      * "2.10" > "2.9"). Ignores a leading "v" and anything that isn't a digit in each part.
      */
-    fun isNewer(candidate: String, current: String): Boolean {
+    private fun isNewer(candidate: String, current: String): Boolean {
         fun parts(v: String) = v.trim().removePrefix("v").removePrefix("V").split('.')
             .map { p -> p.takeWhile { it.isDigit() }.toIntOrNull() ?: 0 }
         val a = parts(candidate); val b = parts(current)
@@ -76,35 +81,24 @@ object Updater {
         return false
     }
 
-    /** The last [check] failed (no internet, GitHub down): it can't tell there is no newer version. */
-    @Volatile var failed = false
-    private val downloading = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val downloading = AtomicBoolean(false)
 
-    /** The latest release, if it is newer than [current] and has an APK attached. Null on any failure ([failed]). */
-    fun check(current: String): Release? = try {
-        failed = false
-        val con = URL(API).openConnection() as HttpURLConnection
-        con.setRequestProperty("User-Agent", "CoverStudio/$current")
-        con.setRequestProperty("Accept", "application/vnd.github+json")
-        con.connectTimeout = 10000; con.readTimeout = 15000
-        try {
-            if (con.responseCode != 200) {
-                failed = true
-                null
-            } else {
-                val o = JSONObject(con.inputStream.use { String(it.readBytes(), Charsets.UTF_8) })
-                val tag = o.optString("tag_name", "")
-                val assets = o.optJSONArray("assets")
-                var apk: String? = null
-                if (assets != null) for (i in 0 until assets.length()) {
-                    val a = assets.optJSONObject(i) ?: continue
-                    if (a.optString("name").endsWith(".apk", ignoreCase = true)) { apk = a.optString("browser_download_url"); break }
-                }
-                if (tag.isNotEmpty() && apk != null && apk.isNotEmpty() && isNewer(tag, current))
-                    Release(tag.removePrefix("v").removePrefix("V"), apk, o.optString("body", "")) else null
-            }
-        } finally { con.disconnect() }
-    } catch (_: Exception) { failed = true; null }
+    /**
+     * The latest release, if it is newer than [current] and has an APK attached. Throws when it
+     * can't tell (no internet, GitHub down).
+     */
+    private fun check(current: String): Release? {
+        val o = JSONObject(Net.getText(API, label = "GitHub") ?: throw IOException("No release information"))
+        val tag = o.optNonBlank("tag_name") ?: return null
+        if (!isNewer(tag, current)) return null
+        val assets = o.optJSONArray("assets") ?: return null
+        val apk = (0 until assets.length()).firstNotNullOfOrNull { i ->
+            assets.optJSONObject(i)
+                ?.takeIf { it.optString("name").endsWith(".apk", ignoreCase = true) }
+                ?.optNonBlank("browser_download_url")
+        } ?: return null
+        return Release(tag.removePrefix("v").removePrefix("V"), apk)
+    }
 
     /**
      * Looks for a newer version and, if there is one, asks to download and install it. Used when the
@@ -114,21 +108,21 @@ object Updater {
     fun checkAndOffer(a: Activity, quiet: Boolean) {
         if (busy) return
         busy = true
-        val current = a.appVersionName()
+        val current = BuildConfig.VERSION_NAME
         Thread {
-            val r = check(current)
-            val couldNotCheck = failed
+            val result = runCatching { check(current) }
             a.runOnUiThread {
                 busy = false
                 if (a.isDestroyed) return@runOnUiThread
+                val r = result.getOrNull()
                 when {
                     r != null -> {
                         busy = true // until the dialog closes
                         _offer.value = Offer(r, current)
                     }
                     quiet -> {}
-                    couldNotCheck -> android.widget.Toast.makeText(a, "Couldn't check for updates.", android.widget.Toast.LENGTH_SHORT).show()
-                    else -> android.widget.Toast.makeText(a, "You have the latest version.", android.widget.Toast.LENGTH_SHORT).show()
+                    result.isFailure -> Toast.makeText(a, "Couldn't check for updates.", Toast.LENGTH_SHORT).show()
+                    else -> Toast.makeText(a, "You have the latest version.", Toast.LENGTH_SHORT).show()
                 }
             }
         }.start()
@@ -150,59 +144,32 @@ object Updater {
 
     private fun downloadAndInstall(a: Activity, r: Release) {
         if (!downloading.compareAndSet(false, true)) return
-        android.widget.Toast.makeText(a, "Downloading version ${r.version}…", android.widget.Toast.LENGTH_LONG).show()
+        Toast.makeText(a, "Downloading version ${r.version}…", Toast.LENGTH_LONG).show()
         val app = a.applicationContext
         Thread {
             val file = try { download(app, r) } catch (_: Exception) { null } finally { downloading.set(false) }
             a.runOnUiThread {
-                if (file == null) { android.widget.Toast.makeText(app, "Couldn't download the update.", android.widget.Toast.LENGTH_LONG).show(); return@runOnUiThread }
-                if (!a.isDestroyed) install(a, file) else pending = file
+                when {
+                    file == null -> Toast.makeText(app, "Couldn't download the update.", Toast.LENGTH_LONG).show()
+                    a.isDestroyed -> pending = file
+                    else -> install(a, file)
+                }
             }
         }.start()
     }
 
     /** Downloads the APK to `cacheDir/updates` (as .part first). */
-    fun download(ctx: Context, r: Release): File {
+    private fun download(ctx: Context, r: Release): File {
         val dir = File(ctx.cacheDir, "updates").apply { mkdirs() }
         dir.listFiles()?.forEach { it.delete() } // older APKs
         val file = File(dir, "cover_studio_${r.version}.apk")
         val part = File(file.path + ".part")
-        var url = URL(r.apkUrl)
-        var con = (url.openConnection() as HttpURLConnection).apply {
-            connectTimeout = 15000
-            readTimeout = 30000
-        }
-        // GitHub redirects the download to another host
-        var hops = 0
         try {
-            while (con.responseCode in 301..308 && hops++ < 5) {
-                val next = con.getHeaderField("Location") ?: break
-                con.disconnect()
-                url = URL(url, next)
-                con = (url.openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 15000
-                    readTimeout = 30000
-                }
-            }
-            if (con.responseCode != 200) error("HTTP ${con.responseCode}")
-            val total = con.contentLengthLong
-            var done = 0L
-            con.inputStream.use { input ->
-                part.outputStream().use { out ->
-                    val buf = ByteArray(64 * 1024)
-                    while (true) {
-                        val n = input.read(buf)
-                        if (n < 0) break
-                        out.write(buf, 0, n); done += n
-                    }
-                }
-            }
-            if (total > 0 && done != total) error("incomplete download ($done of $total)")
-        } catch (e: Exception) {
+            Net.downloadToFile(r.apkUrl, part, label = "Update")
+            if (!part.renameTo(file)) error("could not save the update")
+        } finally {
             part.delete()
-            throw e
-        } finally { con.disconnect() }
-        if (!part.renameTo(file)) error("could not save the update")
+        }
         return file
     }
 
@@ -213,7 +180,7 @@ object Updater {
     fun install(a: Activity, file: File) {
         if (!a.packageManager.canRequestPackageInstalls()) {
             pending = file
-            a.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${a.packageName}")))
+            a.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${a.packageName}")))
             return
         }
         pending = null

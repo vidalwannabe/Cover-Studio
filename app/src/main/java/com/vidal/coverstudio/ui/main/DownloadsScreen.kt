@@ -39,7 +39,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,7 +64,6 @@ import com.vidal.coverstudio.cover.CoverLoader
 import com.vidal.coverstudio.cover.DownloadSession
 import com.vidal.coverstudio.cover.ReportKind
 import com.vidal.coverstudio.model.AlbumItem
-import com.vidal.coverstudio.model.Track
 import com.vidal.coverstudio.ui.theme.AppMotion
 import com.vidal.coverstudio.ui.theme.LocalAppFonts
 import com.vidal.coverstudio.ui.theme.LocalAppSurfaces
@@ -92,9 +90,9 @@ private class DownloadRowData(
 private enum class PillKind { ANIMATED, STATIC, NOT_FOUND, ERROR, CURRENT, WAITING }
 
 /**
- * Downloads screen: like the home list without chips. A search bar, the queue's progress card while
- * it runs, then collapsible sections for this session: Succeeded, Queue, Not found and Error. A
- * section shows only once it has albums (or, while searching, albums that match).
+ * Downloads screen: like the home list without search or chips. The queue's progress card while it
+ * runs, then collapsible sections for this session: Succeeded, Queue, Not found and Error. A section
+ * shows only once it has albums.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -131,12 +129,11 @@ private fun DownloadsContent(
     val colors = MaterialTheme.colorScheme
     val surfaces = LocalAppSurfaces.current
     val view = LocalView.current
-    var query by rememberSaveable { mutableStateOf("") }
     val expanded = remember { mutableStateMapOf<DownloadSection, Boolean>() }
     var stopRequested by remember { mutableStateOf(false) }
     LaunchedEffect(batchState.running) { if (!batchState.running) stopRequested = false }
 
-    val sections = remember(session, query) { buildSections(session, query) }
+    val sections = remember(session) { buildSections(session) }
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     Box(
@@ -179,15 +176,7 @@ private fun DownloadsContent(
                     maxLines = 1,
                 )
             }
-            SearchBarField(
-                query = { query },
-                onQueryChange = { query = it },
-                onSearchBoundsChanged = {},
-                onSearchFocusChanged = {},
-                modifier = Modifier.fillMaxWidth().padding(start = 16.dp, top = 8.dp, end = 16.dp),
-            )
-
-            // The queue's progress card, right below the search bar while it runs
+            // The queue's progress card, right below the title while it runs
             AnimatedVisibility(
                 visible = batchState.running,
                 enter = AppMotion.expandVertical(Alignment.Top),
@@ -200,7 +189,7 @@ private fun DownloadsContent(
                 ) {
                     Column(Modifier.fillMaxWidth().padding(12.dp)) {
                         CoverProgressPanel(
-                            fraction = if (batchState.total == 0) 0f else (batchState.done + batchState.albumProgress) / batchState.total,
+                            fraction = batchState.fraction,
                             title = when {
                                 stopRequested -> "Stopping…"
                                 batchState.mode == BatchCoverMode.ANIMATED -> "Downloading animated artwork…"
@@ -208,12 +197,11 @@ private fun DownloadsContent(
                             },
                             detail = "${minOf(batchState.done + 1, batchState.total.coerceAtLeast(1))} of ${batchState.total}" +
                                 (batchState.currentAlbum.takeIf { it.isNotBlank() }?.let { "  ·  $it" } ?: ""),
-                            indeterminate = batchState.done == 0 && batchState.albumProgress <= 0.01f,
+                            indeterminate = batchState.starting,
                         )
                         DockMainButton(
                             running = true,
                             stopping = stopRequested,
-                            enabled = true,
                             label = "",
                             onClick = {
                                 if (!stopRequested) {
@@ -233,7 +221,7 @@ private fun DownloadsContent(
                 if (sections.isEmpty()) {
                     item(key = "empty") {
                         Text(
-                            if (query.isBlank()) "No downloads yet" else "No matches",
+                            "No downloads yet",
                             style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
                             color = colors.onSurfaceVariant,
                             modifier = Modifier.padding(start = 12.dp, top = 16.dp),
@@ -272,12 +260,9 @@ private fun DownloadsContent(
     }
 }
 
-private fun buildSections(session: DownloadSession, query: String): List<Pair<DownloadSection, List<DownloadRowData>>> {
-    val q = Track.norm(query.trim())
-    fun matches(a: AlbumItem) = q.isEmpty() || Track.norm(a.albumName).contains(q) || Track.norm(a.artistName).contains(q)
-
+private fun buildSections(session: DownloadSession): List<Pair<DownloadSection, List<DownloadRowData>>> {
     // Newest outcome first
-    val history = session.history.withIndex().reversed().filter { matches(it.value.album) }
+    val history = session.history.withIndex().reversed()
     fun historyRows(vararg kinds: ReportKind) = history
         .filter { it.value.kind in kinds }
         .map { (i, e) ->
@@ -297,11 +282,11 @@ private fun buildSections(session: DownloadSession, query: String): List<Pair<Do
         }
 
     val queue = buildList {
-        session.current?.takeIf { matches(it.album) }?.let { c ->
+        session.current?.let { c ->
             add(DownloadRowData("q${c.id}", c.album, "Downloading  ·  ${modeLabel(c.mode)}", PillKind.CURRENT))
         }
         for (w in session.queue) {
-            if (matches(w.album)) add(DownloadRowData("q${w.id}", w.album, "Waiting  ·  ${modeLabel(w.mode)}", PillKind.WAITING))
+            add(DownloadRowData("q${w.id}", w.album, "Waiting  ·  ${modeLabel(w.mode)}", PillKind.WAITING))
         }
     }
 
@@ -394,16 +379,7 @@ private fun DownloadRow(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Surface(shape = CircleShape, color = pillBg, modifier = Modifier.padding(top = 2.dp)) {
-                    Text(
-                        row.pill,
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 13.sp, fontWeight = FontWeight.Medium),
-                        color = pillFg,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                    )
-                }
+                CoverBadge(row.pill, pillBg, pillFg, Modifier.padding(top = 2.dp))
             }
         },
         modifier = modifier.fillMaxWidth().padding(top = if (segIdx == 0) 0.dp else 3.dp).heightIn(min = 72.dp),

@@ -30,9 +30,11 @@ object CoverMetadata {
         else -> null
     }
 
+    private fun extLabel(fileName: String): String =
+        Track.normalizeFormat(fileName)?.let { Track.formatLabel(it) }.orEmpty()
+
     fun formatAnimatedPill(fileName: String, width: Int, height: Int, codec: String?): String {
-        val ext = Track.normalizeFormat(fileName)?.let { Track.formatLabel(it) }
-            ?: fileName.substringAfterLast('.', "").uppercase(Locale.ROOT)
+        val ext = extLabel(fileName)
         return buildList {
             if (width > 0 && height > 0) add("${height}x${width}")
             if (ext == "MP4" && !codec.isNullOrBlank()) add(codec)
@@ -41,35 +43,26 @@ object CoverMetadata {
     }
 
     fun formatStaticPill(fileName: String, width: Int, height: Int): String {
-        val ext = Track.normalizeFormat(fileName)?.let { Track.formatLabel(it) }
-            ?: fileName.substringAfterLast('.', "").uppercase(Locale.ROOT)
+        val ext = extLabel(fileName)
         return buildList {
             if (width > 0 && height > 0) add("${width}x${height}")
             if (ext.isNotEmpty()) add(ext)
         }.joinToString(" ")
     }
 
-    fun probeImage(resolver: ContentResolver, uri: Uri): CoverMeta = runCatching {
-        resolver.openInputStream(uri)?.use { stream ->
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeStream(stream, null, bounds)
-            if (bounds.outWidth > 0 && bounds.outHeight > 0) {
-                CoverMeta(width = bounds.outWidth, height = bounds.outHeight)
-            } else {
-                CoverMeta()
-            }
-        } ?: CoverMeta()
-    }.getOrDefault(CoverMeta())
-
-    fun probeImageBytes(bytes: ByteArray): CoverMeta = runCatching {
+    /** Reads only an image's size, through [decode] (a BitmapFactory call); zeros when it can't be read. */
+    private fun probeBounds(decode: (BitmapFactory.Options) -> Unit): CoverMeta {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        if (bounds.outWidth > 0 && bounds.outHeight > 0) {
-            CoverMeta(width = bounds.outWidth, height = bounds.outHeight)
-        } else {
-            CoverMeta()
-        }
-    }.getOrDefault(CoverMeta())
+        runCatching { decode(bounds) }
+        return if (bounds.outWidth > 0 && bounds.outHeight > 0) CoverMeta(bounds.outWidth, bounds.outHeight) else CoverMeta()
+    }
+
+    fun probeImage(resolver: ContentResolver, uri: Uri): CoverMeta = probeBounds { opts ->
+        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+    }
+
+    fun probeImageBytes(bytes: ByteArray): CoverMeta =
+        probeBounds { opts -> BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) }
 
     fun probeVideo(ctx: Context, uri: Uri): CoverMeta = probeExtractor {
         it.setDataSource(ctx, uri, null)

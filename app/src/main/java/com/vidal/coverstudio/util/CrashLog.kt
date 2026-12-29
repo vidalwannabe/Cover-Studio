@@ -3,7 +3,7 @@ package com.vidal.coverstudio.util
 import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
-import com.vidal.coverstudio.ui.theme.appVersionName
+import com.vidal.coverstudio.BuildConfig
 import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
@@ -33,7 +33,7 @@ object CrashLog {
     private fun exits(ctx: Context) {
         if (Build.VERSION.SDK_INT < 30) return
         val am = ctx.getSystemService(ActivityManager::class.java) ?: return
-        val prefs = ctx.getSharedPreferences(AppPrefs.PREFS_NAME, Context.MODE_PRIVATE)
+        val prefs = AppPrefs.of(ctx)
         val seen = prefs.getLong("lastExit", 0L)
         val list = am.getHistoricalProcessExitReasons(ctx.packageName, 0, 5).filter { it.timestamp > seen }
         if (list.isEmpty()) return
@@ -54,6 +54,6 @@ object CrashLog {
     @Synchronized private fun append(ctx: Context, name: String, text: String) {
         val f = File(ctx.filesDir, name)
         val old = if (f.isFile) f.readText().takeLast(48 * 1024) else ""
-        f.writeText(old + "=== " + stamp(System.currentTimeMillis()) + " v" + ctx.appVersionName().ifEmpty { "?" } + "\n" + text + "\n")
+        f.writeText(old + "=== " + stamp(System.currentTimeMillis()) + " v" + BuildConfig.VERSION_NAME + "\n" + text + "\n")
     }
 }

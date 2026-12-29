@@ -17,7 +17,8 @@ import org.json.JSONObject
 class ScannerResult(
     val tracks: List<Track>,
     val counts: Map<String, Int>,
-    val errors: List<String>,
+    /** The scan broke off with an error, so [tracks] says nothing about the library. */
+    val failed: Boolean = false,
     /**
      * Reads the headers of the cover WebP files not in the cache yet, in parallel, and moves the
      * animated ones to the animated slot of their tracks (in place). Null when nothing is pending.
@@ -105,16 +106,16 @@ class MediaStoreScanner(private val ctx: Context) {
 
     @Suppress("DEPRECATION")
     fun scan(folders: List<MusicFolder>, onFound: ((Int) -> Unit)? = null): ScannerResult {
-        if (folders.isEmpty()) return ScannerResult(emptyList(), emptyMap(), emptyList())
+        if (folders.isEmpty()) return ScannerResult(emptyList(), emptyMap())
 
-        val prefs = ctx.getSharedPreferences(AppPrefs.PREFS_NAME, Context.MODE_PRIVATE)
+        val prefs = AppPrefs.of(ctx)
         val staticNames = CoverFiles.staticCoverNames(prefs)
         val animNames = CoverFiles.animatedCoverNames(prefs)
 
         val extRoot = Environment.getExternalStorageDirectory().absolutePath
         val docsRoot = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS).absolutePath
         val prefixes = PathDocMapper.buildPrefixes(folders, extRoot, docsRoot)
-        if (prefixes.isEmpty()) return ScannerResult(emptyList(), emptyMap(), emptyList())
+        if (prefixes.isEmpty()) return ScannerResult(emptyList(), emptyMap())
 
         val buckets = LinkedHashMap<String, Bucket>(512)
         val bucketsByDir = HashMap<String, MutableList<Bucket>>(512)
@@ -183,7 +184,7 @@ class MediaStoreScanner(private val ctx: Context) {
                 )
             }
         }
-        return ScannerResult(tracks, countsByRoot, emptyList(), refine)
+        return ScannerResult(tracks, countsByRoot, refine = refine)
     }
 
     private fun assignCovers(

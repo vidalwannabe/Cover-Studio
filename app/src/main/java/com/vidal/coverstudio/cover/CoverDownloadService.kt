@@ -11,6 +11,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import com.vidal.coverstudio.R
 import com.vidal.coverstudio.ui.main.MainActivity
 import java.util.concurrent.atomic.AtomicInteger
@@ -42,15 +43,12 @@ class CoverDownloadService : Service() {
 
         pendingStarts.updateAndGet { if (it > 0) it - 1 else 0 }
         // Promote immediately to foreground before checking active state so Android never throws FGS timeout
-        val ok = try {
+        val promoted = runCatching {
             val n = progressNotification(this)
             if (Build.VERSION.SDK_INT >= 29) startForeground(ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
             else startForeground(ID, n)
-            true
-        } catch (_: Throwable) {
-            false
         }
-        if (!ok) {
+        if (promoted.isFailure) {
             foreground = false
             if (pendingStarts.get() == 0) started = false
             runCatching { nm.cancel(ID) }
@@ -68,12 +66,12 @@ class CoverDownloadService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun stopCleanly(startId: Int? = null) {
+    private fun stopCleanly(startId: Int) {
         started = false
         foreground = false
         releaseWake()
         stopForeground(STOP_FOREGROUND_REMOVE)
-        if (startId != null) stopSelf(startId) else stopSelf()
+        stopSelf(startId)
     }
 
     /** Stops every task this service keeps alive: batch and single downloads, the availability check, the picker. */
@@ -227,12 +225,10 @@ class CoverDownloadService : Service() {
 
         fun update(ctx: Context, force: Boolean = false) {
             if (!started || !foreground || !isWorkActive()) return
-            val now = System.currentTimeMillis()
+            val now = SystemClock.elapsedRealtime()
             if (!force && now - lastUpdateMs < 500L) return
             lastUpdateMs = now
-            val nm = ctx.getSystemService(NotificationManager::class.java)
-            ensureChannels(nm)
-            notifyProgress(ctx, nm)
+            notifyProgress(ctx, ctx.getSystemService(NotificationManager::class.java))
         }
 
         fun finish(ctx: Context, doneTitle: String? = null, doneText: String? = null, hasError: Boolean = false) {

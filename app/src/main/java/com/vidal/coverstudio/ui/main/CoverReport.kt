@@ -3,6 +3,7 @@ package com.vidal.coverstudio.ui.main
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.view.HapticFeedbackConstants
 import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
@@ -34,7 +35,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -48,7 +48,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -82,7 +81,9 @@ import com.vidal.coverstudio.ui.theme.rememberLastWhile
 import kotlin.math.roundToInt
 
 /** Drops the trailing "… 42%" from step messages: the big percentage already shows it. */
-internal fun cleanStep(s: String): String = s.replace(Regex("""\s*\d+%\s*$"""), "").trim()
+internal fun cleanStep(s: String): String = s.replace(TRAILING_PERCENT, "").trim()
+
+private val TRAILING_PERCENT = Regex("""\s*\d+%\s*$""")
 
 /**
  * Progress block shared by the batch dock and the album card, as in TTML Studio: big percentage,
@@ -96,8 +97,6 @@ internal fun CoverProgressPanel(
     title: String,
     detail: String,
     indeterminate: Boolean,
-    modifier: Modifier = Modifier,
-    bottomPadding: Dp = 12.dp,
 ) {
     val colors = MaterialTheme.colorScheme
     val progress by animateFloatAsState(
@@ -107,7 +106,7 @@ internal fun CoverProgressPanel(
     )
     val pct = "${(progress * 100f).roundToInt().coerceIn(0, 100)}%"
 
-    Column(modifier.fillMaxWidth().padding(start = 6.dp, top = 4.dp, end = 6.dp, bottom = bottomPadding)) {
+    Column(Modifier.fillMaxWidth().padding(start = 6.dp, top = 4.dp, end = 6.dp, bottom = 12.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 pct,
@@ -162,11 +161,10 @@ internal fun CoverProgressPanel(
 
 /** Opens a saved cover in the phone's default app: video player for MP4, image viewer otherwise. */
 internal fun openCoverFile(ctx: Context, entry: ReportEntry) {
-    val uri = entry.fileUri ?: return
-    openCoverUri(ctx, uri, entry.mime, entry.fileName)
+    openCoverUri(ctx, entry.fileUri ?: return, entry.mime, entry.fileName)
 }
 
-internal fun openCoverUri(ctx: Context, uri: android.net.Uri, mime: String?, fileName: String?) {
+internal fun openCoverUri(ctx: Context, uri: Uri, mime: String?, fileName: String?) {
     val intent = Intent(Intent.ACTION_VIEW)
         .setDataAndType(uri, mime ?: "*/*")
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -192,9 +190,7 @@ internal fun CoverReportContent(
     entries: List<ReportEntry>,
     covers: CoverLoader,
     onClose: () -> Unit,
-    reportKey: Any? = entries.firstOrNull()?.album?.key,
-    /** While true the report fills in live: an hourglass badge, and no close button until it ends. */
-    running: Boolean = false,
+    reportKey: Any?,
     onExpandedChanged: (Boolean) -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
@@ -205,26 +201,12 @@ internal fun CoverReportContent(
     val ctx = LocalContext.current
     val coverVersion by CoverLoader.version.collectAsState()
 
-    // A finished report opens with its first pill already picked, so the list shows at once
-    val firstKind = REPORT_KIND_ORDER.firstOrNull { k -> entries.any { it.kind == k } }
-    // Keyed on the run/report identity so a list the user opened stays open while new albums come in,
-    // while repeating a batch starting on the same album resets cleanly
+    // Opens with its first pill already picked, so the list shows at once; another run starts over
     var openKind by remember(reportKey) {
-        mutableStateOf(if (running) null else firstKind)
-    }
-    // A batch report fills in while it runs; when the run ends, the first list opens unless one already is
-    var wasRunning by remember(reportKey) { mutableStateOf(running) }
-    LaunchedEffect(reportKey, running) {
-        if (wasRunning && !running && openKind == null) openKind = firstKind
-        wasRunning = running
+        mutableStateOf(REPORT_KIND_ORDER.firstOrNull { k -> entries.any { it.kind == k } })
     }
     SideEffect { onExpandedChanged(openKind != null) }
-    val errors = entries.count { it.kind == ReportKind.ERROR }
-    val badgeKey = when {
-        running -> 0
-        errors > 0 -> 1
-        else -> 2
-    }
+    val hasErrors = entries.any { it.kind == ReportKind.ERROR }
 
     data class PillData(val kind: ReportKind, val label: String, val bg: Color, val fg: Color)
     val pills = listOf(
@@ -237,38 +219,24 @@ internal fun CoverReportContent(
 
     Column(Modifier.fillMaxWidth().padding(start = 6.dp, top = 4.dp, end = 6.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            AnimatedContent(
-                targetState = badgeKey,
-                transitionSpec = { (fadeIn(tween(150)) togetherWith fadeOut(tween(100))).using(null) },
-                label = "report badge",
-            ) { key ->
-                val (badgeIcon, badgeBg, badgeFg) = when (key) {
-                    0 -> Triple(R.drawable.ic_hourglass, tones.infoContainer, tones.info)
-                    1 -> Triple(R.drawable.ic_error, colors.errorContainer, colors.error)
-                    else -> Triple(R.drawable.ic_check, tones.successContainer, tones.success)
-                }
-                Box(Modifier.size(32.dp).background(badgeBg, CircleShape), contentAlignment = Alignment.Center) {
-                    Icon(painterResource(badgeIcon), contentDescription = null, tint = badgeFg, modifier = Modifier.size(18.dp))
-                }
+            Box(
+                Modifier.size(32.dp).background(if (hasErrors) colors.errorContainer else tones.successContainer, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painterResource(if (hasErrors) R.drawable.ic_error else R.drawable.ic_check),
+                    contentDescription = null,
+                    tint = if (hasErrors) colors.error else tones.success,
+                    modifier = Modifier.size(18.dp),
+                )
             }
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text(title, style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium), color = colors.onSurface)
                 Text(subtitle, style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp), color = colors.onSurfaceVariant)
             }
-            AnimatedVisibility(
-                visible = !running || openKind != null,
-                enter = fadeIn(tween(150)),
-                exit = fadeOut(tween(100)),
-            ) {
-                IconButton(
-                    // Closes on the first tap; only a report still filling in just folds its list
-                    onClick = { if (running) openKind = null else onClose() },
-                    shapes = IconButtonDefaults.shapes(),
-                    modifier = Modifier.size(40.dp),
-                ) {
-                    Icon(painterResource(R.drawable.ic_close), contentDescription = "Close the summary", tint = colors.onSurfaceVariant)
-                }
+            IconButton(onClick = onClose, shapes = IconButtonDefaults.shapes(), modifier = Modifier.size(40.dp)) {
+                Icon(painterResource(R.drawable.ic_close), contentDescription = "Close the summary", tint = colors.onSurfaceVariant)
             }
         }
 
@@ -324,31 +292,16 @@ internal fun CoverReportContent(
                 contentAlignment = Alignment.TopCenter,
                 label = "report list",
             ) { kind ->
-                val items = remember(kind, entries) { entries.asReversed().filter { it.kind == kind } }
-                val listState = rememberLazyListState()
-                LaunchedEffect(items.firstOrNull()?.album?.key) {
-                    if (running && listState.firstVisibleItemIndex <= 1) {
-                        listState.scrollToItem(0)
-                    }
-                }
+                // Keyed by position: a queue can go through the same album twice, with the same outcome
+                val items = remember(kind, entries) { entries.withIndex().reversed().filter { it.value.kind == kind } }
                 // Runs to the card's bottom edge; the last item rests as far up as the card's side inset (12 + 6 dp)
                 LazyColumn(
-                    state = listState,
                     modifier = Modifier.fillMaxWidth().heightIn(max = maxH),
                     contentPadding = PaddingValues(bottom = 18.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    items(items, key = { it.album.key }, contentType = { "report entry" }) { e ->
+                    items(items, key = { it.index }) { (_, e) ->
                         val canOpen = e.fileUri != null
-                        val itemModifier = if (running) {
-                            Modifier.fillMaxWidth().animateItem(
-                                fadeInSpec = motion.defaultEffectsSpec(),
-                                placementSpec = AppMotion.SpatialIntOffset,
-                                fadeOutSpec = tween(140),
-                            )
-                        } else {
-                            Modifier.fillMaxWidth()
-                        }
                         Surface(
                             onClick = {
                                 view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
@@ -357,7 +310,7 @@ internal fun CoverReportContent(
                             enabled = canOpen,
                             shape = RoundedCornerShape(16.dp),
                             color = surfaces.inset,
-                            modifier = itemModifier,
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
                             Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                                 TrackCover(e.album.representative, covers, size = 36.dp, corner = 8.dp, coverVersion = coverVersion)

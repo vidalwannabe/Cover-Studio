@@ -1,11 +1,10 @@
 package com.vidal.coverstudio.net
 
+import com.vidal.coverstudio.util.daemonThreads
 import java.io.File
-import java.io.FileOutputStream
 import java.net.URLEncoder
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
-import java.util.concurrent.ThreadFactory
 import org.json.JSONObject
 
 data class AnimatedArtworkResult(
@@ -19,6 +18,10 @@ data class AnimatedArtworkResult(
     val hasSquare: Boolean get() = squareVariants.isNotEmpty()
     val hasTall: Boolean get() = tallVariants.isNotEmpty()
     fun variantsFor(tall: Boolean): List<AnimatedVariant> = if (tall) tallVariants else squareVariants
+
+    /** [preferTall], unless only the other aspect has artwork. */
+    fun aspectFor(preferTall: Boolean): Boolean =
+        if (variantsFor(preferTall).isEmpty() && variantsFor(!preferTall).isNotEmpty()) !preferTall else preferTall
 }
 
 /**
@@ -31,9 +34,7 @@ object ArtworkM8tecApi {
     /** Minimum gap between m8tec requests in long runs (availability check, batch download). */
     const val REQUEST_INTERVAL_MS = 334L
 
-    private val playlistPool = Executors.newFixedThreadPool(4, ThreadFactory { r ->
-        Thread(r, "m8tec-hls").apply { isDaemon = true }
-    })
+    private val playlistPool = Executors.newFixedThreadPool(4, daemonThreads("m8tec-hls"))
 
     /** Result of a lookup that tells "not on the server" apart from "couldn't reach it". */
     sealed class Lookup {
@@ -87,7 +88,7 @@ object ArtworkM8tecApi {
         } catch (_: Exception) {
             return QueryResponse.Failed
         } ?: return QueryResponse.Empty
-        val json = runCatching { JSONObject(body) }.getOrNull() ?: return QueryResponse.Empty
+        val json = runCatching { JSONObject(body) }.getOrNull() ?: return QueryResponse.Failed // an error page, not an answer
         return QueryResponse.Json(art, alb, json)
     }
 
@@ -139,7 +140,7 @@ object ArtworkM8tecApi {
     }
 
     /**
-     * Searches `/search` with the tagged and the cleaned names. With [deep] on, a genuine miss also
+     * Searches `/search` with the tagged and the cleaned names. A genuine miss also
      * tries the iTunes canonical names and up to 4 Apple Music edition URLs on `/url`.
      */
     private fun <T> forEachSearchHit(
@@ -147,71 +148,61 @@ object ArtworkM8tecApi {
         album: String,
         pace: (() -> Boolean) -> Unit,
         isCancelled: () -> Boolean,
-        deep: Boolean,
         handle: (QueryResponse.Json) -> T?,
     ): SearchOutcome<T> {
         val tried = buildAttempts(artist, album)
-        var failed = false
-        fun handleResponse(res: QueryResponse): Pair<Boolean, T?> =
-            when (res) {
-                QueryResponse.RateLimited -> true to null
-                QueryResponse.Failed -> { failed = true; false to null }
-                QueryResponse.Empty -> false to null
-                is QueryResponse.Json -> false to handle(res)
+        var outcome: SearchOutcome<T> = SearchOutcome.NotFound
+
+        /** Handles one answer; true when the search is over ([outcome] says how). */
+        fun done(res: QueryResponse, checkMatch: Boolean): Boolean {
+            outcome = when (res) {
+                QueryResponse.RateLimited -> SearchOutcome.RateLimited
+                QueryResponse.Failed -> SearchOutcome.Failed
+                QueryResponse.Empty -> return false
+                is QueryResponse.Json -> {
+                    if (checkMatch && !matchesSearchResponse(res.json, artist, album)) return false
+                    SearchOutcome.Hit(handle(res) ?: return false)
+                }
             }
-        fun handleSearchResponse(res: QueryResponse): Pair<Boolean, T?> =
-            if (res is QueryResponse.Json && !matchesSearchResponse(res.json, artist, album)) {
-                false to null
-            } else {
-                handleResponse(res)
-            }
-        for ((art, alb) in tried) {
-            val (rateLimited, value) = handleSearchResponse(querySearchJson(art, alb, pace, isCancelled))
-            if (rateLimited) return SearchOutcome.RateLimited
-            if (value != null) return SearchOutcome.Hit(value)
+            // A failed request leaves the other names to try, but no longer proves there's no artwork
+            return outcome !is SearchOutcome.Failed
         }
-        // Deep search: collab/multi-artist albums and alternate editions (e.g. Expanded Edition) can miss
+        for ((art, alb) in tried) {
+            if (done(querySearchJson(art, alb, pace, isCancelled), checkMatch = true)) return outcome
+        }
+        // Collab/multi-artist albums and alternate editions (e.g. Expanded Edition) can miss
         // `/search` on artwork.m8tec.top: retry `/search` with canonical iTunes artist/album once, then probe
         // ranked Apple Music edition URLs via `/api/v1/artwork/url` on genuine 404 misses.
-        if (deep && !failed && !isCancelled()) {
+        fun canGoOn() = outcome !is SearchOutcome.Failed && !isCancelled()
+        if (canGoOn()) {
             val search = runCatching {
                 StaticCoverApi.searchItunesSearchLookup(artist, album, isCancelled)
             }.getOrDefault(ItunesSearchLookup(emptyList(), null))
-            val searchRefs = search.refs
-            val canonical = searchRefs.firstOrNull()
-            if (canonical != null) {
-                val canonArt = canonical.artist.trim()
-                val canonAlb = canonical.title.trim()
-                val alreadyTried = tried.any { (a, b) -> a.equals(canonArt, true) && b.equals(canonAlb, true) }
-                if (!alreadyTried && canonArt.isNotEmpty() && canonAlb.isNotEmpty()) {
-                    val (rateLimited, value) = handleSearchResponse(querySearchJson(canonArt, canonAlb, pace, isCancelled))
-                    if (rateLimited) return SearchOutcome.RateLimited
-                    if (value != null) return SearchOutcome.Hit(value)
-                }
+            search.refs.firstOrNull()?.let { canonical ->
+                val art = canonical.artist.trim()
+                val alb = canonical.title.trim()
+                val alreadyTried = tried.any { (a, b) -> a.equals(art, true) && b.equals(alb, true) }
+                if (!alreadyTried && art.isNotEmpty() && alb.isNotEmpty() &&
+                    done(querySearchJson(art, alb, pace, isCancelled), checkMatch = true)
+                ) return outcome
             }
-            if (!failed && !isCancelled()) {
-                val artistId = searchRefs.firstNotNullOfOrNull { it.artistId } ?: search.fallbackArtistId
-                val artistCollections = if (artistId != null) {
-                    runCatching { StaticCoverApi.lookupArtistAlbums(artistId, isCancelled) }
-                        .getOrDefault(emptyList())
-                } else {
-                    emptyList()
-                }
-                val editionUrls = StaticCoverApi.rankEditionUrls(searchRefs, artistCollections, artist, album)
-                for (ref in editionUrls) {
+            if (canGoOn()) {
+                val artistId = search.refs.firstNotNullOfOrNull { it.artistId } ?: search.fallbackArtistId
+                val catalog = artistId
+                    ?.let { runCatching { StaticCoverApi.lookupArtistAlbums(it, isCancelled) }.getOrNull() }
+                    .orEmpty()
+                for (ref in StaticCoverApi.rankEditionUrls(search.refs, catalog, artist, album)) {
                     val url = ref.viewUrl ?: continue
-                    val (rateLimited, value) = handleResponse(queryUrlJson(url, ref.artist, ref.title, pace, isCancelled))
-                    if (rateLimited) return SearchOutcome.RateLimited
-                    if (value != null) return SearchOutcome.Hit(value)
-                    if (failed || isCancelled()) break
+                    if (done(queryUrlJson(url, ref.artist, ref.title, pace, isCancelled), checkMatch = false)) return outcome
+                    if (!canGoOn()) break
                 }
             }
         }
-        return if (failed || isCancelled()) SearchOutcome.Failed else SearchOutcome.NotFound
+        return if (isCancelled()) SearchOutcome.Failed else outcome
     }
 
     /**
-     * Only asks whether the album has animated artwork: up to two `/search` attempts, plus with [deep]
+     * Only asks whether the album has animated artwork: up to two `/search` attempts, plus
      * the iTunes canonical retry and Apple Music edition `/url` fallback on genuine misses, without
      * loading HLS playlists. [pace] runs before each m8tec request.
      */
@@ -219,10 +210,9 @@ object ArtworkM8tecApi {
         artist: String,
         album: String,
         pace: (() -> Boolean) -> Unit,
-        deep: Boolean,
         isCancelled: () -> Boolean = { false },
     ): Availability = when (
-        val outcome = forEachSearchHit(artist, album, pace, isCancelled, deep) { res ->
+        val outcome = forEachSearchHit(artist, album, pace, isCancelled) { res ->
             val hasUrl = !res.json.optNonBlank("url").isNullOrBlank() || !res.json.optNonBlank("url_tall").isNullOrBlank()
             if (hasUrl) Availability.AVAILABLE else null
         }
@@ -233,18 +223,14 @@ object ArtworkM8tecApi {
         SearchOutcome.NotFound -> Availability.MISSING
     }
 
-    /**
-     * [pace] runs before each m8tec search request; long runs pass a shared [Net.pacer].
-     * [deep] adds the iTunes and Apple Music edition fallbacks (Settings > Deep search).
-     */
+    /** [pace] runs before each m8tec search request; long runs pass a shared [Net.pacer]. */
     fun lookup(
         artist: String,
         album: String,
-        deep: Boolean,
         isCancelled: () -> Boolean = { false },
         pace: (() -> Boolean) -> Unit = {},
     ): Lookup = when (
-        val outcome = forEachSearchHit(artist, album, pace, isCancelled, deep) { res ->
+        val outcome = forEachSearchHit(artist, album, pace, isCancelled) { res ->
             val json = res.json
             val square = json.optNonBlank("url")
             val tall = json.optNonBlank("url_tall")
@@ -302,25 +288,16 @@ object ArtworkM8tecApi {
         val variantBody = Net.getText(variant.streamUrl, label = "Apple HLS Variant", isCancelled = isCancelled)
             ?: error("Could not load stream playlist")
         when (val media = HlsParser.parseVariant(variant.streamUrl, variantBody)) {
-            is HlsMedia.SingleFile -> {
-                Net.downloadToFile(
-                    url = media.mp4Url,
-                    destFile = destFile,
-                    label = "Animated Artwork MP4",
-                    onProgress = { done, total ->
-                        if (total > 0) onProgress((done.toFloat() / total.toFloat()).coerceIn(0f, 1f))
-                    },
-                    isCancelled = isCancelled,
-                )
-            }
+            is HlsMedia.SingleFile ->
+                Net.downloadToFile(media.mp4Url, destFile, "Animated Artwork MP4", onProgress, isCancelled)
             is HlsMedia.Segments -> {
-                val allUrls = listOfNotNull(media.initUrl) + media.segmentUrls
-                if (allUrls.isEmpty()) error("No media segments found in playlist")
+                val urls = listOfNotNull(media.initUrl) + media.segmentUrls
+                if (urls.isEmpty()) error("No media segments found in playlist")
                 destFile.parentFile?.mkdirs()
-                FileOutputStream(destFile).use { out ->
-                    allUrls.forEachIndexed { idx, segUrl ->
-                        Net.appendUrlToStream(segUrl, out, label = "HLS Segment", isCancelled = isCancelled)
-                        onProgress(((idx + 1).toFloat() / allUrls.size.toFloat()).coerceIn(0f, 1f))
+                destFile.outputStream().use { out ->
+                    urls.forEachIndexed { i, url ->
+                        Net.appendTo(out, url, "HLS Segment", isCancelled = isCancelled)
+                        onProgress((i + 1).toFloat() / urls.size)
                     }
                 }
             }

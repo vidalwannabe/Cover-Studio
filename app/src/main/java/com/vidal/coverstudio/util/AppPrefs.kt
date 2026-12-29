@@ -1,5 +1,6 @@
 package com.vidal.coverstudio.util
 
+import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -28,7 +29,6 @@ object AppPrefs {
     const val ANIM_TALL = "anim_tall"
     const val ANIM_QUALITY = "anim_quality"
     const val ANIM_INTRO_DONE = "anim_check_intro_done"
-    const val ANIM_DEEP_SEARCH = "anim_deep_search"
     const val ANIM_FALLBACK_UP = "anim_fallback_up"
 
     const val STATIC_NAME = "static_name"
@@ -39,9 +39,15 @@ object AppPrefs {
     private val INVALID_FILE_CHARS = Regex("[/\\\\:*?\"<>|\\n\\r\\t\\u0000]")
     private val KNOWN_EXT_SUFFIX = Regex("\\.(mp4|webp|png|jpe?g)$", RegexOption.IGNORE_CASE)
 
+    fun of(ctx: Context): SharedPreferences =
+        ctx.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    /** Drops the characters a file name can't have. */
+    fun stripInvalidFileChars(raw: String): String = raw.replace(INVALID_FILE_CHARS, "")
+
     fun sanitizeCoverName(raw: String?): String {
         if (raw == null) return DEFAULT_COVER_NAME
-        var s = raw.replace(INVALID_FILE_CHARS, "").trim().trimEnd('.', ' ')
+        var s = stripInvalidFileChars(raw).trim().trimEnd('.', ' ')
         val stripped = s.replace(KNOWN_EXT_SUFFIX, "")
         if (stripped.isNotBlank() && stripped != s) {
             s = stripped.trim().trimEnd('.', ' ')
@@ -53,8 +59,6 @@ object AppPrefs {
     fun animTall(prefs: SharedPreferences): Boolean = prefs.getBoolean(ANIM_TALL, true)
     fun animQuality(prefs: SharedPreferences): AnimatedQualityPref =
         AnimatedQualityPref.of(prefs.getString(ANIM_QUALITY, AnimatedQualityPref.Q1920_HEVC.key))
-    /** Extra fallbacks in every animated artwork search (card, batch and check); off by default because it's slower. */
-    fun animDeepSearch(prefs: SharedPreferences): Boolean = prefs.getBoolean(ANIM_DEEP_SEARCH, false)
     /** Invert fallback direction: a missing animated quality falls back to a bigger size instead of a smaller one. */
     fun animFallbackUp(prefs: SharedPreferences): Boolean = prefs.getBoolean(ANIM_FALLBACK_UP, false)
 

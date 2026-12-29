@@ -13,7 +13,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,6 +33,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ButtonGroup
 import androidx.compose.material3.ButtonGroupDefaults
+import androidx.compose.material3.ButtonGroupScope
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -85,6 +85,7 @@ import com.vidal.coverstudio.net.StaticQuality
 import com.vidal.coverstudio.net.StaticSource
 import com.vidal.coverstudio.ui.components.FloatingReportCard
 import com.vidal.coverstudio.ui.components.FloatingTogglePill
+import com.vidal.coverstudio.ui.components.PanelHeader
 import com.vidal.coverstudio.ui.components.SegmentedTwoOptionBar
 import com.vidal.coverstudio.ui.theme.AppMotion
 import com.vidal.coverstudio.ui.theme.LocalAppSurfaces
@@ -94,8 +95,8 @@ import com.vidal.coverstudio.util.rememberPref
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private enum class DockMode { SELECTION, RUNNING }
-private enum class TopSlot { PROGRESS, SELECTION }
+/** What the dock shows: the selection (or a running check), or one of the panels that replace it. */
+private enum class DockPanel { MAIN, FIRST_CHECK, PICK, DELETE }
 
 /**
  * Floating dock at the bottom of the screen for multi-selected albums (from list or search)
@@ -135,31 +136,25 @@ internal fun BatchDownloadDock(
     // A bulk availability check (Settings, or after a scan) shows its progress here too
     val checkState by AvailabilityChecker.state.collectAsState()
     val checkRunning = checkState.running
-    val anyRunning = batchState.running || checkRunning
+    val queueRunning = batchState.running
 
-    // The download queue shows its progress on the header's download button and the Downloads
-    // screen, so the dock keeps the selection while it runs: more albums join the queue from here
-    val rawDockMode = if (checkRunning) DockMode.RUNNING else DockMode.SELECTION
     // The report is its own card above the dock: it shows once the whole queue ends and stays
     // until closed. Only once something was saved or failed: a run that saved nothing, or whose
     // only album was skipped, shows no report
     val reportHasResults = batchState.entries.any { it.kind == ReportKind.ANIMATED || it.kind == ReportKind.STATIC || it.kind == ReportKind.ERROR }
-    val waitingOnPick = batchState.running && batchState.pick != null
-    val reportVisible = !cardOpen && !downloadsOpen && reportHasResults && !batchState.running && batchState.finished
-    val showFirstCheckPrompt = !cardOpen && !downloadsOpen && !anyRunning && checkState.firstCheckPrompt && selectedAlbums.isEmpty()
+    val waitingOnPick = batchState.pick != null
+    val reportVisible = !cardOpen && !downloadsOpen && reportHasResults && batchState.finished
+    val showFirstCheckPrompt = !cardOpen && !downloadsOpen && !checkRunning && !queueRunning && checkState.firstCheckPrompt && selectedAlbums.isEmpty()
     val mainVisible = !cardOpen && (waitingOnPick || (!downloadsOpen && (checkRunning || showFirstCheckPrompt || selectedAlbums.isNotEmpty())))
     val visible = reportVisible || mainVisible
 
     // Freezes the content while the dock slides out, so buttons don't flicker on close
-    val dockMode = rememberLastWhile(mainVisible, rawDockMode)
     val shownCount = rememberLastWhile(mainVisible && selectedAlbums.isNotEmpty(), selectedAlbums.size.coerceAtLeast(1))
-    val running = rememberLastWhile(mainVisible, checkRunning)
-    val checkingRun = rememberLastWhile(mainVisible, checkRunning)
-    val queueRunning = batchState.running
+    // The queue shows its progress on the header's download button and the Downloads screen, so only
+    // the availability check takes over the dock: more albums join the queue from here meanwhile
+    val checking = rememberLastWhile(mainVisible, checkRunning)
+    val stopping = rememberLastWhile(mainVisible, checkState.stopping)
     val shownAvailableCount = rememberLastWhile(showFirstCheckPrompt, checkState.available.coerceAtLeast(1))
-
-    var stopRequested by remember { mutableStateOf(false) }
-    LaunchedEffect(anyRunning) { if (!anyRunning) stopRequested = false }
 
     // Settings live in another activity: follow them so defaults reflect changes without a restart
     val defAnimQuality = rememberPref(prefs) { AppPrefs.animQuality(this) }
@@ -169,8 +164,6 @@ internal fun BatchDownloadDock(
     val defStaticFormat = rememberPref(prefs) { AppPrefs.staticFormat(this) }
     // Settings > Static cover: Cover Art Archive on or off for every static search (more results, slower)
     val caaOnPick = rememberPref(prefs) { AppPrefs.staticCaaPick(this) }
-    // Settings > Deep search: extra fallbacks in the animated search (slower)
-    val deepSearch = rememberPref(prefs) { AppPrefs.animDeepSearch(this) }
     // Settings > Invert fallback direction: a missing quality falls back to a bigger size
     val fallbackUp = rememberPref(prefs) { AppPrefs.animFallbackUp(this) }
 
@@ -189,7 +182,7 @@ internal fun BatchDownloadDock(
     var staticQuality by remember(defStaticQuality) { mutableStateOf(defStaticQuality) }
     var staticFormat by remember(defStaticFormat) { mutableStateOf(defStaticFormat) }
 
-    val showPickButton = !running && coverMode == BatchCoverMode.STATIC
+    val showPickButton = !checking && coverMode == BatchCoverMode.STATIC
     // pick: choose-on-the-go button, the batch stops on each album so the user chooses its cover
     val startDownload: (Boolean) -> Unit = start@{ pick ->
         val targets = selectedAlbums.toList()
@@ -202,7 +195,6 @@ internal fun BatchDownloadDock(
                 qualityPref = animQuality,
                 preferTall = animTall,
                 fallbackUp = fallbackUp,
-                deep = deepSearch,
                 covers = covers,
                 onAlbumUpdated = onAlbumUpdated,
             )
@@ -222,7 +214,7 @@ internal fun BatchDownloadDock(
     }
 
     // Static batch with pick-on-the-go: the dock waits here on each album for the user's pick
-    val picking = mainVisible && batchState.running && batchState.pick != null
+    val picking = mainVisible && waitingOnPick
     val shownPick = rememberLastWhile(picking, batchState.pick)
 
     // Delete by format: lists the cover files of the selected albums grouped by JPEG, PNG, WebP, MP4
@@ -231,7 +223,7 @@ internal fun BatchDownloadDock(
     var deletePanel by remember { mutableStateOf(false) }
     var deleteGen by remember { mutableIntStateOf(0) }
     val selectionKey = selectedAlbums.map { it.key }
-    LaunchedEffect(selectionKey.isEmpty(), batchState.running) { if (selectionKey.isEmpty() || batchState.running) deletePanel = false }
+    LaunchedEffect(selectionKey.isEmpty(), queueRunning) { if (selectionKey.isEmpty() || queueRunning) deletePanel = false }
     val canDelete = selectedAlbums.any { it.hasAnyCover }
     val deleteFiles by produceState<List<CoverDeleter.CoverFile>?>(null, deletePanel, selectionKey, deleteGen) {
         if (!deletePanel) return@produceState
@@ -247,12 +239,12 @@ internal fun BatchDownloadDock(
             deleteGen++
         }
     }
-    val showDelete = mainVisible && deletePanel && !anyRunning && dockMode == DockMode.SELECTION
+    val showDelete = mainVisible && deletePanel && !checking && !queueRunning
 
     // Compact by default (selection header + main action row); tapping the Preferences pill expands options
     var prefsOpen by remember { mutableStateOf(false) }
     if (selectedAlbums.isEmpty() || checkRunning || showFirstCheckPrompt || cardOpen || showDelete || picking) prefsOpen = false
-    val showPrefsPill = mainVisible && !showFirstCheckPrompt && dockMode == DockMode.SELECTION && !showDelete && !picking
+    val showPrefsPill = mainVisible && !showFirstCheckPrompt && !checking && !showDelete && !picking
     BackHandler(enabled = showPrefsPill && prefsOpen) { prefsOpen = false }
 
     // Drop reported dock height immediately on hide so the Scroll-to-top button descends in sync
@@ -275,17 +267,12 @@ internal fun BatchDownloadDock(
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(12.dp)) {
             FloatingReportCard(
                 visible = reportVisible,
-                title = when {
-                    batchState.running -> "Downloading…"
-                    batchState.cancelled -> "Stopped"
-                    else -> "Download finished"
-                },
+                title = if (batchState.cancelled) "Stopped" else "Download finished",
                 subtitle = "${batchState.done} of ${batchState.total} " + if (batchState.total == 1) "album" else "albums",
                 entries = batchState.entries,
                 covers = covers,
                 onClose = { CoverDownloadManager.dismissBatchReport() },
                 reportKey = batchState.runId,
-                running = batchState.running,
                 bottomSpacer = mainVisible,
                 onExpandedChanged = { exp -> onReportExpandedChanged(reportVisible && exp) },
             )
@@ -300,206 +287,179 @@ internal fun BatchDownloadDock(
                 enter = AppMotion.expandVertical(Alignment.Top),
                 exit = AppMotion.shrinkVertical(Alignment.Top),
             ) {
-            Surface(
-                shape = RoundedCornerShape(32.dp),
-                color = dockBg,
-                shadowElevation = 12.dp,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Box(Modifier.fillMaxWidth().padding(12.dp)) {
-                    AnimatedContent(
-                        targetState = when {
-                            picking -> 2
-                            showDelete -> 3
-                            showFirstCheckPrompt -> 1
-                            else -> 0
-                        },
-                        // New content fades in while the old fades out; SizeTransform keeps outline and shadow in step
-                        transitionSpec = {
-                            (fadeIn(tween(160, delayMillis = 40)) togetherWith fadeOut(tween(90)))
-                                .using(AppMotion.panelSizeTransform())
-                        },
-                        contentAlignment = Alignment.TopCenter,
-                        label = "dock report switch",
-                    ) { kind ->
-                        if (kind == 1) {
-                            FirstCheckPromptPanel(
-                                availableCount = shownAvailableCount,
-                                onLater = onDismissFirstCheckPrompt,
-                                onDownloadNow = onDownloadAvailableNow,
-                            )
-                        } else if (kind == 3) {
-                            DeleteByFormatPanel(
-                                files = deleteFiles,
-                                deleteState = deleteState,
-                                albumCount = shownCount,
-                                onDelete = deleteGroup,
-                                onBack = { if (!deleteBusy) deletePanel = false },
-                            )
-                        } else if (kind == 2) {
-                            if (shownPick != null) {
-                                // Stretches from the list's top edge down to the dock's place, covering the rows behind
-                                val density = LocalDensity.current
-                                val navBottomPx = WindowInsets.navigationBars.getBottom(density)
-                                val stretchedHeight = if (rootHeightPx > pickTopPx && pickTopPx > 0) {
-                                    with(density) { (rootHeightPx - pickTopPx - navBottomPx).toDp() } - 12.dp - 24.dp
-                                } else null
-                                BatchPickPanel(
-                                    modifier = if (stretchedHeight != null && stretchedHeight > 200.dp) Modifier.height(stretchedHeight) else Modifier,
-                                    stretched = stretchedHeight != null && stretchedHeight > 200.dp,
-                                    pick = shownPick,
-                                    index = minOf(batchState.done + 1, batchState.total.coerceAtLeast(1)),
-                                    total = batchState.total,
-                                    quality = staticQuality,
-                                    format = staticFormat,
-                                    fileNameBase = defStaticName,
-                                    onPick = { CoverDownloadManager.pickBatchCover(it) },
-                                    onSkip = { CoverDownloadManager.skipBatchCover() },
-                                    onStop = {
-                                        stopRequested = true
-                                        CoverDownloadManager.stopBatch()
-                                    },
+                Surface(
+                    shape = RoundedCornerShape(32.dp),
+                    color = dockBg,
+                    shadowElevation = 12.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Box(Modifier.fillMaxWidth().padding(12.dp)) {
+                        AnimatedContent(
+                            targetState = when {
+                                picking -> DockPanel.PICK
+                                showDelete -> DockPanel.DELETE
+                                showFirstCheckPrompt -> DockPanel.FIRST_CHECK
+                                else -> DockPanel.MAIN
+                            },
+                            // New content fades in while the old fades out; SizeTransform keeps outline and shadow in step
+                            transitionSpec = {
+                                (fadeIn(tween(160, delayMillis = 40)) togetherWith fadeOut(tween(90)))
+                                    .using(AppMotion.panelSizeTransform())
+                            },
+                            contentAlignment = Alignment.TopCenter,
+                            label = "dock report switch",
+                        ) { panel ->
+                            if (panel == DockPanel.FIRST_CHECK) {
+                                FirstCheckPromptPanel(
+                                    availableCount = shownAvailableCount,
+                                    onLater = onDismissFirstCheckPrompt,
+                                    onDownloadNow = onDownloadAvailableNow,
                                 )
-                            }
-                        } else {
-                            Column(Modifier.fillMaxWidth()) {
-                                // Single slot keeps Selection and Progress from stacking during the switch
-                                AnimatedContent(
-                                    targetState = if (running) TopSlot.PROGRESS else TopSlot.SELECTION,
-                                    transitionSpec = {
-                                        (fadeIn(tween(140, delayMillis = 40)) togetherWith fadeOut(tween(80))).using(
-                                            AppMotion.panelSizeTransform(),
-                                        )
-                                    },
-                                    contentAlignment = Alignment.TopCenter,
-                                    label = "dock top slot",
-                                ) { slot ->
-                                    when (slot) {
-                                        TopSlot.PROGRESS -> if (checkingRun) CoverProgressPanel(
-                                            fraction = if (checkState.total == 0) 0f else checkState.done.toFloat() / checkState.total,
-                                            title = if (checkState.stopping || stopRequested) "Stopping…" else "Checking animated artwork…",
-                                            detail = "${minOf(checkState.done + 1, checkState.total.coerceAtLeast(1))} of ${checkState.total}" +
-                                                (checkState.currentAlbum.takeIf { it.isNotBlank() }?.let { "  ·  $it" } ?: ""),
-                                            indeterminate = checkState.done == 0,
-                                        ) else CoverProgressPanel(
-                                            fraction = if (batchState.total == 0) 0f else (batchState.done + batchState.albumProgress) / batchState.total,
-                                            title = when {
-                                                stopRequested -> "Stopping…"
-                                                batchState.mode == BatchCoverMode.ANIMATED -> "Downloading animated artwork…"
-                                                else -> "Downloading static covers…"
-                                            },
-                                            detail = "${minOf(batchState.done + 1, batchState.total.coerceAtLeast(1))} of ${batchState.total}" +
-                                                (batchState.currentAlbum.takeIf { it.isNotBlank() }?.let { "  ·  $it" } ?: ""),
-                                            indeterminate = batchState.done == 0 && batchState.albumProgress <= 0.01f,
-                                        )
-                                        TopSlot.SELECTION -> SelectionDockRow(
-                                            selectedCount = shownCount,
-                                            onClear = onClearSelection,
-                                            onSelectAll = onSelectAll,
-                                            onInvert = onInvertSelection,
-                                        )
-                                    }
-                                }
-
-                                AnimatedVisibility(
-                                    visible = !running && prefsOpen,
-                                    enter = AppMotion.expandVertical(Alignment.Bottom),
-                                    exit = AppMotion.shrinkVertical(Alignment.Bottom),
-                                ) {
-                                    CoverOptions(
-                                        coverMode = coverMode,
-                                        animQuality = animQuality,
-                                        animTall = animTall,
-                                        staticQuality = staticQuality,
-                                        staticFormat = staticFormat,
-                                        onSelectAnimQuality = { animQuality = it },
-                                        onSelectAnimTall = { animTall = it },
-                                        onSelectStaticQuality = { staticQuality = it },
-                                        onSelectStaticFormat = { staticFormat = it },
+                            } else if (panel == DockPanel.DELETE) {
+                                DeleteByFormatPanel(
+                                    files = deleteFiles,
+                                    deleteState = deleteState,
+                                    albumCount = shownCount,
+                                    onDelete = deleteGroup,
+                                    onBack = { if (!deleteBusy) deletePanel = false },
+                                )
+                            } else if (panel == DockPanel.PICK) {
+                                if (shownPick != null) {
+                                    // Stretches from the list's top edge down to the dock's place, covering the rows behind
+                                    val density = LocalDensity.current
+                                    val navBottomPx = WindowInsets.navigationBars.getBottom(density)
+                                    val stretchedHeight = if (rootHeightPx > pickTopPx && pickTopPx > 0) {
+                                        with(density) { (rootHeightPx - pickTopPx - navBottomPx).toDp() } - 12.dp - 24.dp
+                                    } else null
+                                    BatchPickPanel(
+                                        modifier = if (stretchedHeight != null && stretchedHeight > 200.dp) Modifier.height(stretchedHeight) else Modifier,
+                                        stretched = stretchedHeight != null && stretchedHeight > 200.dp,
+                                        pick = shownPick,
+                                        index = minOf(batchState.done + 1, batchState.total.coerceAtLeast(1)),
+                                        total = batchState.total,
+                                        fileNameBase = defStaticName,
+                                        onPick = { CoverDownloadManager.pickBatchCover(it) },
+                                        onSkip = { CoverDownloadManager.skipBatchCover() },
+                                        onStop = { CoverDownloadManager.stopBatch() },
                                     )
                                 }
-
-                                // Mode selector stays visible while compact and sits right above the actions when expanded
-                                AnimatedVisibility(
-                                    visible = !running,
-                                    enter = AppMotion.expandVertical(Alignment.Bottom),
-                                    exit = AppMotion.shrinkVertical(Alignment.Bottom),
-                                ) {
-                                    DockModeBar(
-                                        coverMode = coverMode,
-                                        animatedEnabled = animatedAllowed,
-                                        onSelectMode = { coverMode = it },
-                                        modifier = Modifier.padding(bottom = 10.dp),
-                                    )
-                                }
-
-                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Box(Modifier.weight(1f)) {
-                                DockMainButton(
-                                    running = running,
-                                    stopping = running && stopRequested,
-                                    enabled = true,
-                                    // While the queue runs, the albums join its end
-                                    label = when {
-                                        queueRunning && coverMode == BatchCoverMode.ANIMATED -> "Queue $shownCount animated"
-                                        queueRunning -> "Queue $shownCount static"
-                                        coverMode == BatchCoverMode.ANIMATED -> "Download $shownCount animated"
-                                        else -> "Download $shownCount static"
-                                    },
-                                    onClick = {
-                                        if (running) {
-                                            if (!stopRequested) {
-                                                stopRequested = true
-                                                if (checkingRun) AvailabilityChecker.stop() else CoverDownloadManager.stopBatch()
-                                            }
+                            } else {
+                                Column(Modifier.fillMaxWidth()) {
+                                    // Single slot keeps Selection and Progress from stacking during the switch
+                                    AnimatedContent(
+                                        targetState = checking,
+                                        transitionSpec = {
+                                            (fadeIn(tween(140, delayMillis = 40)) togetherWith fadeOut(tween(80))).using(
+                                                AppMotion.panelSizeTransform(),
+                                            )
+                                        },
+                                        contentAlignment = Alignment.TopCenter,
+                                        label = "dock top slot",
+                                    ) { showProgress ->
+                                        if (showProgress) {
+                                            CoverProgressPanel(
+                                                fraction = if (checkState.total == 0) 0f else checkState.done.toFloat() / checkState.total,
+                                                title = if (stopping) "Stopping…" else "Checking animated artwork…",
+                                                detail = "${minOf(checkState.done + 1, checkState.total.coerceAtLeast(1))} of ${checkState.total}" +
+                                                    (checkState.currentAlbum.takeIf { it.isNotBlank() }?.let { "  ·  $it" } ?: ""),
+                                                indeterminate = checkState.done == 0,
+                                            )
                                         } else {
-                                            startDownload(false)
+                                            SelectionDockRow(
+                                                selectedCount = shownCount,
+                                                onClear = onClearSelection,
+                                                onSelectAll = onSelectAll,
+                                                onInvert = onInvertSelection,
+                                            )
                                         }
-                                    },
-                                    partner = showPickButton,
-                                )
-                                }
-                                AnimatedVisibility(
-                                    visible = showPickButton,
-                                    enter = AppMotion.sideButtonEnter,
-                                    exit = AppMotion.sideButtonExit,
-                                ) {
-                                    Row {
-                                        Spacer(Modifier.width(2.dp))
-                                        PickCoverButton(
-                                            onClick = { startDownload(true) },
-                                            enabled = true,
-                                            height = 56.dp,
-                                            contentDescription = "Choose the cover of each of the $shownCount albums",
+                                    }
+
+                                    AnimatedVisibility(
+                                        visible = !checking && prefsOpen,
+                                        enter = AppMotion.expandVertical(Alignment.Bottom),
+                                        exit = AppMotion.shrinkVertical(Alignment.Bottom),
+                                    ) {
+                                        CoverOptions(
+                                            coverMode = coverMode,
+                                            animQuality = animQuality,
+                                            animTall = animTall,
+                                            staticQuality = staticQuality,
+                                            staticFormat = staticFormat,
+                                            onSelectAnimQuality = { animQuality = it },
+                                            onSelectAnimTall = { animTall = it },
+                                            onSelectStaticQuality = { staticQuality = it },
+                                            onSelectStaticFormat = { staticFormat = it },
                                         )
                                     }
-                                }
-                                AnimatedVisibility(
-                                    visible = !running && !queueRunning && canDelete,
-                                    enter = AppMotion.sideButtonEnter,
-                                    exit = AppMotion.sideButtonExit,
-                                ) {
-                                    Row {
-                                        Spacer(Modifier.width(8.dp))
-                                        IconButton(
-                                            onClick = { deleteGen = 0; deletePanel = true },
-                                            shapes = IconButtonDefaults.shapes(),
-                                            colors = IconButtonDefaults.iconButtonColors(
-                                                containerColor = colors.errorContainer,
-                                                contentColor = colors.onErrorContainer,
-                                            ),
-                                            modifier = Modifier.size(56.dp),
+
+                                    // Mode selector stays visible while compact and sits right above the actions when expanded
+                                    AnimatedVisibility(
+                                        visible = !checking,
+                                        enter = AppMotion.expandVertical(Alignment.Bottom),
+                                        exit = AppMotion.shrinkVertical(Alignment.Bottom),
+                                    ) {
+                                        DockModeBar(
+                                            coverMode = coverMode,
+                                            animatedEnabled = animatedAllowed,
+                                            onSelectMode = { coverMode = it },
+                                            modifier = Modifier.padding(bottom = 10.dp),
+                                        )
+                                    }
+
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                        Box(Modifier.weight(1f)) {
+                                            DockMainButton(
+                                                running = checking,
+                                                stopping = checking && stopping,
+                                                // While the queue runs, the albums join its end
+                                                label = (if (queueRunning) "Queue" else "Download") +
+                                                    " $shownCount " + if (coverMode == BatchCoverMode.ANIMATED) "animated" else "static",
+                                                // stop() does nothing the second time
+                                                onClick = { if (checking) AvailabilityChecker.stop() else startDownload(false) },
+                                                partner = showPickButton,
+                                            )
+                                        }
+                                        AnimatedVisibility(
+                                            visible = showPickButton,
+                                            enter = AppMotion.sideButtonEnter,
+                                            exit = AppMotion.sideButtonExit,
                                         ) {
-                                            Icon(painterResource(R.drawable.ic_delete), contentDescription = "Delete covers", modifier = Modifier.size(22.dp))
+                                            Row {
+                                                Spacer(Modifier.width(2.dp))
+                                                PickCoverButton(
+                                                    onClick = { startDownload(true) },
+                                                    enabled = true,
+                                                    height = 56.dp,
+                                                    contentDescription = "Choose the cover of each of the $shownCount albums",
+                                                )
+                                            }
+                                        }
+                                        AnimatedVisibility(
+                                            visible = !checking && !queueRunning && canDelete,
+                                            enter = AppMotion.sideButtonEnter,
+                                            exit = AppMotion.sideButtonExit,
+                                        ) {
+                                            Row {
+                                                Spacer(Modifier.width(8.dp))
+                                                IconButton(
+                                                    onClick = { deleteGen = 0; deletePanel = true },
+                                                    shapes = IconButtonDefaults.shapes(),
+                                                    colors = IconButtonDefaults.iconButtonColors(
+                                                        containerColor = colors.errorContainer,
+                                                        contentColor = colors.onErrorContainer,
+                                                    ),
+                                                    modifier = Modifier.size(56.dp),
+                                                ) {
+                                                    Icon(painterResource(R.drawable.ic_delete), contentDescription = "Delete covers", modifier = Modifier.size(22.dp))
+                                                }
+                                            }
                                         }
                                     }
-                                }
                                 }
                             }
                         }
                     }
                 }
-            }
             }
         }
     }
@@ -572,10 +532,24 @@ private fun SelectionDockRow(
     val view = LocalView.current
     val fg = colors.onPrimaryContainer
     val btnBg = colors.onPrimaryContainer.copy(alpha = 0.12f)
-    val iAll = remember { MutableInteractionSource() }
-    val iInv = remember { MutableInteractionSource() }
-    val lead = ButtonGroupDefaults.connectedLeadingButtonShapes().let { ButtonDefaults.shapes(shape = it.shape, pressedShape = it.pressedShape) }
-    val trail = ButtonGroupDefaults.connectedTrailingButtonShapes().let { ButtonDefaults.shapes(shape = it.shape, pressedShape = it.pressedShape) }
+    fun ButtonGroupScope.action(label: String, leading: Boolean, onClick: () -> Unit) = customItem(
+        buttonGroupContent = {
+            val group = if (leading) ButtonGroupDefaults.connectedLeadingButtonShapes() else ButtonGroupDefaults.connectedTrailingButtonShapes()
+            FilledTonalButton(
+                onClick = {
+                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    onClick()
+                },
+                shapes = ButtonDefaults.shapes(shape = group.shape, pressedShape = group.pressedShape),
+                colors = ButtonDefaults.filledTonalButtonColors(containerColor = btnBg, contentColor = fg),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                modifier = Modifier.height(36.dp),
+            ) {
+                Text(label, style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp), maxLines = 1)
+            }
+        },
+        menuContent = {},
+    )
 
     Row(
         Modifier.fillMaxWidth().padding(start = 2.dp, top = 2.dp, end = 2.dp, bottom = 10.dp),
@@ -606,42 +580,8 @@ private fun SelectionDockRow(
             expandedRatio = 0f,
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            customItem(
-                buttonGroupContent = {
-                    FilledTonalButton(
-                        onClick = {
-                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                            onSelectAll()
-                        },
-                        shapes = lead,
-                        interactionSource = iAll,
-                        colors = ButtonDefaults.filledTonalButtonColors(containerColor = btnBg, contentColor = fg),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                        modifier = Modifier.height(36.dp),
-                    ) {
-                        Text("Select all", style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp), maxLines = 1)
-                    }
-                },
-                menuContent = {},
-            )
-            customItem(
-                buttonGroupContent = {
-                    FilledTonalButton(
-                        onClick = {
-                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                            onInvert()
-                        },
-                        shapes = trail,
-                        interactionSource = iInv,
-                        colors = ButtonDefaults.filledTonalButtonColors(containerColor = btnBg, contentColor = fg),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                        modifier = Modifier.height(36.dp),
-                    ) {
-                        Text("Invert", style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp), maxLines = 1)
-                    }
-                },
-                menuContent = {},
-            )
+            action("Select all", leading = true, onSelectAll)
+            action("Invert", leading = false, onInvert)
         }
     }
 }
@@ -696,10 +636,8 @@ private fun CoverOptions(
     onSelectStaticQuality: (StaticQuality) -> Unit,
     onSelectStaticFormat: (StaticFormat) -> Unit,
 ) {
-    val colors = MaterialTheme.colorScheme
-    val fg = colors.onPrimaryContainer
-    val tint = colors.onPrimaryContainer.copy(alpha = 0.12f)
-    val pickerColors = ButtonDefaults.filledTonalButtonColors(containerColor = tint, contentColor = fg)
+    val fg = MaterialTheme.colorScheme.onPrimaryContainer
+    val pickerColors = ButtonDefaults.filledTonalButtonColors(containerColor = fg.copy(alpha = 0.12f), contentColor = fg)
 
     Column(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
         AnimatedContent(
@@ -765,7 +703,6 @@ private fun CoverOptions(
 internal fun DockMainButton(
     running: Boolean,
     stopping: Boolean,
-    enabled: Boolean,
     label: String,
     onClick: () -> Unit,
     /** True while the pick button sits on its right: the end corners tighten to join it. */
@@ -815,7 +752,6 @@ internal fun DockMainButton(
             view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
             onClick()
         },
-        enabled = enabled,
         shapes = ButtonDefaults.shapes(
             shape = RoundedCornerShape(topStart = 28.dp, bottomStart = 28.dp, topEnd = endRadius, bottomEnd = endRadius),
         ),
@@ -848,8 +784,6 @@ private fun BatchPickPanel(
     pick: BatchPick,
     index: Int,
     total: Int,
-    quality: StaticQuality,
-    format: StaticFormat,
     fileNameBase: String,
     onPick: (StaticCoverCandidate) -> Unit,
     onSkip: () -> Unit,
@@ -877,7 +811,7 @@ private fun BatchPickPanel(
             overflow = TextOverflow.Ellipsis,
         )
         Text(
-            (if (n == 1) "1 cover found" else "$n covers found") + "  ·  saves as $fileNameBase.${format.ext}",
+            (if (n == 1) "1 cover found" else "$n covers found") + "  ·  saves as $fileNameBase.${pick.format.ext}",
             style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
             color = colors.onSurfaceVariant,
             maxLines = 1,
@@ -889,10 +823,10 @@ private fun BatchPickPanel(
             val current = remember(pick.album) { pick.album.tracks.firstOrNull { it.staticCoverId != null } }
             if (stretched) {
                 Box(Modifier.fillMaxWidth().weight(1f)) {
-                    StaticPickGridBody(pick.candidates, quality, onPick, maxHeightFraction = 2f, current = current)
+                    StaticPickGridBody(pick.candidates, pick.quality, onPick, maxHeightFraction = 2f, current = current)
                 }
             } else {
-                StaticPickGridBody(pick.candidates, quality, onPick, maxHeightFraction = 0.5f, current = current)
+                StaticPickGridBody(pick.candidates, pick.quality, onPick, maxHeightFraction = 0.5f, current = current)
             }
         }
         Spacer(Modifier.height(10.dp))
@@ -941,28 +875,16 @@ private fun DeleteByFormatPanel(
     BackHandler(enabled = !busy, onBack = onBack)
     val groups = files.orEmpty().groupBy { it.group }.filterKeys { it != null }
     Column(Modifier.fillMaxWidth().padding(4.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack, enabled = !busy, shapes = IconButtonDefaults.shapes(), modifier = Modifier.size(40.dp)) {
-                Icon(painterResource(R.drawable.ic_back), contentDescription = "Back", tint = colors.onSurfaceVariant)
-            }
-            Spacer(Modifier.width(6.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    "Delete covers",
-                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
-                    color = colors.onSurface,
-                )
-                Text(
-                    when {
-                        files == null -> "Looking for cover files…"
-                        groups.isEmpty() -> "No cover files in the selected albums"
-                        else -> "In $albumCount selected " + if (albumCount == 1) "album" else "albums"
-                    },
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
-                    color = colors.onSurfaceVariant,
-                )
-            }
-        }
+        PanelHeader(
+            title = "Delete covers",
+            subtitle = when {
+                files == null -> "Looking for cover files…"
+                groups.isEmpty() -> "No cover files in the selected albums"
+                else -> "In $albumCount selected " + if (albumCount == 1) "album" else "albums"
+            },
+            onBack = onBack,
+            enabled = !busy,
+        )
         Spacer(Modifier.height(10.dp))
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             for (g in CoverDeleter.FormatGroup.entries) {

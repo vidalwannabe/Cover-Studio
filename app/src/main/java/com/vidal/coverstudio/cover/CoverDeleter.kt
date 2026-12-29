@@ -6,13 +6,14 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
 import com.vidal.coverstudio.model.AlbumItem
+import com.vidal.coverstudio.model.Track
 import com.vidal.coverstudio.scan.CoverFiles
 import com.vidal.coverstudio.scan.CoverMeta
 import com.vidal.coverstudio.scan.CoverMetadata
 import com.vidal.coverstudio.util.AppPrefs
 import com.vidal.coverstudio.util.SafeWrite
+import com.vidal.coverstudio.util.daemonThreads
 import java.util.concurrent.Executors
-import java.util.concurrent.ThreadFactory
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -49,9 +50,7 @@ object CoverDeleter {
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val deletePool = Executors.newSingleThreadExecutor(ThreadFactory { r ->
-        Thread(r, "cover-deleter").apply { isDaemon = true }
-    })
+    private val deletePool = Executors.newSingleThreadExecutor(daemonThreads("cover-deleter"))
 
     private val _deleteState = MutableStateFlow(DeleteTaskState())
     val deleteState: StateFlow<DeleteTaskState> = _deleteState.asStateFlow()
@@ -60,7 +59,7 @@ object CoverDeleter {
 
     /** Cover files in the folders of [albums]; a folder shared by several albums is listed once. */
     fun list(ctx: Context, albums: List<AlbumItem>): List<CoverFile> {
-        val prefs = ctx.applicationContext.getSharedPreferences(AppPrefs.PREFS_NAME, Context.MODE_PRIVATE)
+        val prefs = AppPrefs.of(ctx)
         val coverNames = CoverFiles.allCoverNames(prefs)
         val seenDirs = HashSet<Pair<Uri, String>>()
         val out = ArrayList<CoverFile>()
@@ -147,118 +146,86 @@ object CoverDeleter {
         }
     }
 
-    /** Re-reads SAF folder children for [album] and updates each track's cover pointers in place. */
+    /**
+     * Re-reads the folders of [album] and updates its tracks' covers in place; true when any changed.
+     * A folder that can't be read keeps the covers the last scan found.
+     */
     fun syncAlbumFolderCovers(ctx: Context, album: AlbumItem): Boolean {
-        val prefs = ctx.applicationContext.getSharedPreferences(AppPrefs.PREFS_NAME, Context.MODE_PRIVATE)
+        val prefs = AppPrefs.of(ctx)
         val staticNames = CoverFiles.staticCoverNames(prefs)
         val animNames = CoverFiles.animatedCoverNames(prefs)
+        val resolver = ctx.contentResolver
         var changed = false
         for ((tree, dirId) in album.dirs) {
-            val children = runCatching { SafeWrite.listChildren(ctx.contentResolver, tree, dirId) }.getOrNull() ?: continue
+            val children = runCatching { SafeWrite.listChildren(resolver, tree, dirId) }.getOrNull() ?: continue
             val byName = children.filter { !it.isDir }.associateBy { it.name.lowercase() }
-            val webpAnim = HashMap<String, Boolean>()
-            fun isAnimWebp(name: String, id: String): Boolean = webpAnim.getOrPut(name) {
-                CoverFiles.isAnimatedWebp(ctx.contentResolver, DocumentsContract.buildDocumentUriUsingTree(tree, id))
-            }
+            fun uriOf(e: SafeWrite.DocChild) = DocumentsContract.buildDocumentUriUsingTree(tree, e.id)
+            val animatedWebps = byName.filter { (n, e) -> n.endsWith(".webp") && CoverFiles.isAnimatedWebp(resolver, uriOf(e)) }.keys
 
-            val staticEntry = staticNames.firstNotNullOfOrNull { n ->
-                val e = byName[n] ?: return@firstNotNullOfOrNull null
-                if (n.endsWith(".webp") && isAnimWebp(n, e.id)) null else e
-            }
-            val animEntry = animNames.firstNotNullOfOrNull { n ->
-                val e = byName[n] ?: return@firstNotNullOfOrNull null
-                when {
-                    n.endsWith(".mp4") -> e
-                    n.endsWith(".webp") && isAnimWebp(n, e.id) -> e
-                    else -> null
-                }
-            }
+            val static = staticNames.firstNotNullOfOrNull { n -> byName[n]?.takeIf { n !in animatedWebps } }
+            val animated = animNames.firstNotNullOfOrNull { n -> byName[n]?.takeIf { n.endsWith(".mp4") || n in animatedWebps } }
+            val tracks = album.tracks.filter { it.tree == tree && it.dirId == dirId }
 
-            var staticMeta: CoverMeta? = null
-            if (staticEntry != null && album.tracks.any {
-                    it.tree == tree && it.dirId == dirId && (it.staticCoverId != staticEntry.id || it.staticCoverWidth <= 0 || it.staticCoverHeight <= 0)
-                }
-            ) {
-                val uri = DocumentsContract.buildDocumentUriUsingTree(tree, staticEntry.id)
-                staticMeta = CoverMetadata.probeImage(ctx.contentResolver, uri)
-            }
-            var animMeta: CoverMeta? = null
-            if (animEntry != null && album.tracks.any {
-                    it.tree == tree && it.dirId == dirId && (
-                        it.animatedCoverId != animEntry.id ||
-                            it.animatedCoverWidth <= 0 ||
-                            it.animatedCoverHeight <= 0 ||
-                            (animEntry.name.endsWith(".mp4", ignoreCase = true) && it.animatedCoverCodec.isNullOrBlank())
-                        )
-                }
-            ) {
-                val uri = DocumentsContract.buildDocumentUriUsingTree(tree, animEntry.id)
-                animMeta = if (animEntry.name.endsWith(".mp4", ignoreCase = true)) {
-                    CoverMetadata.probeVideo(ctx, uri)
-                } else {
-                    CoverMetadata.probeImage(ctx.contentResolver, uri)
-                }
-            }
-
-            for (t in album.tracks) {
-                if (t.tree == tree && t.dirId == dirId) {
-                    if (staticEntry == null) {
-                        if (t.staticCoverId != null || t.staticCoverName != null || t.staticCoverWidth != 0 || t.staticCoverHeight != 0) {
-                            t.clearStaticCover()
-                            changed = true
-                        }
-                    } else {
-                        val sm = staticMeta
-                        val ptrChanged = t.staticCoverId != staticEntry.id || t.staticCoverName != staticEntry.name
-                        if (ptrChanged) {
-                            t.staticCoverId = staticEntry.id
-                            t.staticCoverName = staticEntry.name
-                            // The media id belonged to the old file; the thumbnail loader would
-                            // otherwise show the old (maybe deleted) image first
-                            t.staticMediaId = null
-                            t.staticCoverWidth = sm?.width ?: 0
-                            t.staticCoverHeight = sm?.height ?: 0
-                            changed = true
-                        } else if (sm != null && sm.width > 0 && sm.height > 0 &&
-                            (t.staticCoverWidth != sm.width || t.staticCoverHeight != sm.height)
-                        ) {
-                            t.staticCoverWidth = sm.width
-                            t.staticCoverHeight = sm.height
-                            changed = true
-                        }
+            // Reading a file's size and codec is slow, so only files the tracks don't describe yet are opened
+            val staticMeta = static
+                ?.takeIf { e -> tracks.any { it.staticCoverId != e.id || it.staticCoverWidth <= 0 || it.staticCoverHeight <= 0 } }
+                ?.let { CoverMetadata.probeImage(resolver, uriOf(it)) }
+            val isMp4 = animated?.name?.endsWith(".mp4", ignoreCase = true) == true
+            val animatedMeta = animated
+                ?.takeIf { e ->
+                    tracks.any {
+                        it.animatedCoverId != e.id || it.animatedCoverWidth <= 0 || it.animatedCoverHeight <= 0 ||
+                            (isMp4 && it.animatedCoverCodec.isNullOrBlank())
                     }
+                }
+                ?.let { if (isMp4) CoverMetadata.probeVideo(ctx, uriOf(it)) else CoverMetadata.probeImage(resolver, uriOf(it)) }
 
-                    if (animEntry == null) {
-                        if (t.animatedCoverId != null || t.animatedCoverName != null || t.animatedCoverWidth != 0 || t.animatedCoverHeight != 0 || t.animatedCoverCodec != null) {
-                            t.clearAnimatedCover()
-                            changed = true
-                        }
-                    } else {
-                        val am = animMeta
-                        val ptrChanged = t.animatedCoverId != animEntry.id || t.animatedCoverName != animEntry.name
-                        if (ptrChanged) {
-                            t.animatedCoverId = animEntry.id
-                            t.animatedCoverName = animEntry.name
-                            t.animatedCoverWidth = am?.width ?: 0
-                            t.animatedCoverHeight = am?.height ?: 0
-                            t.animatedCoverCodec = am?.codec
-                            changed = true
-                        } else if (am != null && (
-                                (am.width > 0 && am.height > 0 && (t.animatedCoverWidth != am.width || t.animatedCoverHeight != am.height)) ||
-                                    (!am.codec.isNullOrBlank() && t.animatedCoverCodec != am.codec)
-                                )
-                        ) {
-                            if (am.width > 0 && am.height > 0) {
-                                t.animatedCoverWidth = am.width
-                                t.animatedCoverHeight = am.height
-                            }
-                            if (!am.codec.isNullOrBlank()) t.animatedCoverCodec = am.codec
-                            changed = true
-                        }
-                    }
+            for (t in tracks) {
+                val before = t.coverFields()
+                val after = before.withStatic(static, staticMeta).withAnimated(animated, animatedMeta)
+                if (after != before) {
+                    t.applyCoverFields(after)
+                    changed = true
                 }
             }
         }
         return changed
+    }
+
+    /** The static cover is now [e] (null: none); [meta] is its size when the file was read. */
+    private fun Track.CoverFields.withStatic(e: SafeWrite.DocChild?, meta: CoverMeta?): Track.CoverFields {
+        if (e == null) {
+            return copy(staticCoverId = null, staticCoverName = null, staticMediaId = null, staticCoverWidth = 0, staticCoverHeight = 0)
+        }
+        val same = staticCoverId == e.id && staticCoverName == e.name
+        val sized = meta != null && meta.width > 0 && meta.height > 0
+        return copy(
+            staticCoverId = e.id,
+            staticCoverName = e.name,
+            // The media id belonged to the old file; the thumbnail loader would otherwise show the
+            // old (maybe deleted) image first
+            staticMediaId = if (same) staticMediaId else null,
+            staticCoverWidth = if (sized) meta.width else if (same) staticCoverWidth else 0,
+            staticCoverHeight = if (sized) meta.height else if (same) staticCoverHeight else 0,
+        )
+    }
+
+    /** The animated cover is now [e] (null: none); [meta] is its size and codec when the file was read. */
+    private fun Track.CoverFields.withAnimated(e: SafeWrite.DocChild?, meta: CoverMeta?): Track.CoverFields {
+        if (e == null) {
+            return copy(
+                animatedCoverId = null, animatedCoverName = null,
+                animatedCoverWidth = 0, animatedCoverHeight = 0, animatedCoverCodec = null,
+            )
+        }
+        val same = animatedCoverId == e.id && animatedCoverName == e.name
+        val sized = meta != null && meta.width > 0 && meta.height > 0
+        return copy(
+            animatedCoverId = e.id,
+            animatedCoverName = e.name,
+            animatedCoverWidth = if (sized) meta.width else if (same) animatedCoverWidth else 0,
+            animatedCoverHeight = if (sized) meta.height else if (same) animatedCoverHeight else 0,
+            animatedCoverCodec = meta?.codec?.takeIf { it.isNotBlank() } ?: animatedCoverCodec.takeIf { same },
+        )
     }
 }

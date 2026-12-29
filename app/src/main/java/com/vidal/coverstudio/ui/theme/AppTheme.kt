@@ -48,11 +48,9 @@ import java.text.NumberFormat
 
 data class Appearance(val theme: String, val dynamic: Boolean, val black: Boolean) {
     companion object {
-        const val THEME = "theme"
-
         fun load(ctx: Context): Appearance {
-            val p = ctx.getSharedPreferences(AppPrefs.PREFS_NAME, Context.MODE_PRIVATE)
-            return Appearance(p.getString(THEME, "system") ?: "system", p.getBoolean("dynamic", false), p.getBoolean("black", false))
+            val p = AppPrefs.of(ctx)
+            return Appearance(p.getString(AppPrefs.THEME, "system") ?: "system", p.getBoolean(AppPrefs.DYNAMIC, false), p.getBoolean(AppPrefs.BLACK, false))
         }
     }
 }
@@ -123,10 +121,13 @@ private fun resolveTheme(ctx: Context, appearance: Appearance, dark: Boolean): P
 
 fun prepareWindow(activity: ComponentActivity, appearance: Appearance) {
     val dark = appearance.isDarkSync(activity)
+    paintWindow(activity, dark, resolveTheme(activity, appearance, dark).second.screen)
+}
+
+private fun paintWindow(activity: ComponentActivity, dark: Boolean, screen: Color) {
     val style = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT) { dark }
     activity.enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
-    val (_, surfaces) = resolveTheme(activity, appearance, dark)
-    activity.window.decorView.setBackgroundColor(surfaces.screen.toArgb())
+    activity.window.decorView.setBackgroundColor(screen.toArgb())
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -137,9 +138,7 @@ fun AppTheme(appearance: Appearance, content: @Composable () -> Unit) {
     val (scheme, surfaces) = remember(ctx, appearance, dark) { resolveTheme(ctx, appearance, dark) }
     val activity = LocalActivity.current as? ComponentActivity
     LaunchedEffect(activity, dark, surfaces.screen) {
-        val style = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT) { dark }
-        activity?.enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
-        activity?.window?.decorView?.setBackgroundColor(surfaces.screen.toArgb())
+        if (activity != null) paintWindow(activity, dark, surfaces.screen)
     }
     val tones = if (dark) DarkTones else LightTones
     val fonts = remember(ctx) { AppFonts.load(ctx.applicationContext.assets) }
@@ -320,7 +319,6 @@ fun groupItemColors(container: Color): ListItemColors =
 
 class AppFonts(
     val display: FontFamily,
-    val displayItalic: FontFamily,
     val numbers: FontFamily,
 ) {
     companion object {
@@ -328,19 +326,14 @@ class AppFonts(
         @Volatile private var cached: AppFonts? = null
 
         @OptIn(ExperimentalTextApi::class)
-        private fun flex(assets: AssetManager, weight: Int, width: Float, slant: Float = 0f): FontFamily {
-            val settings = if (slant != 0f) {
-                FontVariation.Settings(FontVariation.weight(weight), FontVariation.width(width), FontVariation.slant(slant))
-            } else {
-                FontVariation.Settings(FontVariation.weight(weight), FontVariation.width(width))
-            }
+        private fun flex(assets: AssetManager, weight: Int, width: Float): FontFamily {
+            val settings = FontVariation.Settings(FontVariation.weight(weight), FontVariation.width(width))
             return FontFamily(Font(FILE, assets, FontWeight(weight), variationSettings = settings))
         }
 
         fun load(assets: AssetManager): AppFonts =
             cached ?: AppFonts(
                 display = flex(assets, 800, 125f),
-                displayItalic = flex(assets, 800, 120f, -10f),
                 numbers = flex(assets, 750, 100f),
             ).also { cached = it }
     }
@@ -350,15 +343,13 @@ val LocalAppFonts = staticCompositionLocalOf<AppFonts> { error("AppFonts outside
 
 fun Context.toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
 
-fun Context.appVersionName(): String =
-    try { packageManager.getPackageInfo(packageName, 0).versionName ?: "" } catch (_: Exception) { "" }
-
 fun NumberFormat.plural(n: Int, one: String, many: String): String =
     format(n) + " " + if (n == 1) one else many
 
+/** [value] while [visible]; afterwards the last one, so content keeps its look while it animates out. */
 @Composable
-fun <T> rememberLastWhile(visible: Boolean, value: T, clear: Boolean = false): T {
+fun <T> rememberLastWhile(visible: Boolean, value: T): T {
     var last by remember { mutableStateOf(value) }
-    SideEffect { if (clear) last = value else if (visible && value != null) last = value }
-    return if (visible || clear) value else last
+    SideEffect { if (visible && value != null) last = value }
+    return if (visible) value else last
 }

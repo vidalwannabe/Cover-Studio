@@ -13,8 +13,8 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -25,9 +25,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ButtonGroup
 import androidx.compose.material3.ButtonGroupDefaults
+import androidx.compose.material3.ButtonGroupScope
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuDefaults
@@ -47,6 +50,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -68,34 +72,16 @@ internal fun AppDropdownMenu(
     options: List<String>,
     selectedIndex: Int,
     onPick: (Int) -> Unit,
-    modifier: Modifier = Modifier,
-    containerColor: Color = LocalAppSurfaces.current.inset,
-    cornerRadius: Dp = 20.dp,
-    itemCornerRadius: Dp = 14.dp,
-    itemHorizontalPadding: Dp = 6.dp,
     fontSize: TextUnit = 14.5.sp,
-    fontWeight: FontWeight = FontWeight.Normal,
     iconSize: Dp = 18.dp,
-    header: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(cornerRadius),
-        containerColor = containerColor,
-        modifier = modifier,
+        shape = RoundedCornerShape(20.dp),
+        containerColor = LocalAppSurfaces.current.inset,
     ) {
-        header?.invoke(this)
-        AppMenuOptions(
-            options = options,
-            selectedIndex = selectedIndex,
-            onPick = onPick,
-            itemCornerRadius = itemCornerRadius,
-            itemHorizontalPadding = itemHorizontalPadding,
-            fontSize = fontSize,
-            fontWeight = fontWeight,
-            iconSize = iconSize,
-        )
+        AppMenuOptions(options, selectedIndex, onPick, fontSize = fontSize, iconSize = iconSize)
     }
 }
 
@@ -116,11 +102,10 @@ internal fun AppMenuOptions(
     iconSize: Dp = 18.dp,
 ) {
     val surfaces = LocalAppSurfaces.current
-    val safeSelected = selectedIndex.takeIf { it in options.indices } ?: -1
     val itemShape = RoundedCornerShape(itemCornerRadius)
     options.forEachIndexed { i, opt ->
         SelectableDropdownMenuItem(
-            selected = i == safeSelected,
+            selected = i == selectedIndex,
             onClick = { onPick(i) },
             text = { Text(opt, style = MaterialTheme.typography.bodyLarge.copy(fontSize = fontSize, fontWeight = fontWeight)) },
             shapes = MenuDefaults.itemShapes(shape = itemShape, selectedShape = itemShape),
@@ -166,6 +151,27 @@ internal fun SegmentedTwoOptionBar(
     modifier: Modifier = Modifier,
 ) {
     val view = LocalView.current
+    fun ButtonGroupScope.option(first: Boolean, label: String, iconRes: Int, enabled: Boolean, onSelect: () -> Unit) = customItem(
+        buttonGroupContent = {
+            ToggleButton(
+                checked = first == firstSelected,
+                enabled = enabled,
+                onCheckedChange = {
+                    if (hapticOnSelect) view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    onSelect()
+                },
+                shapes = if (first) ButtonGroupDefaults.connectedLeadingButtonShapes() else ButtonGroupDefaults.connectedTrailingButtonShapes(),
+                colors = toggleColors,
+                contentPadding = PaddingValues(horizontal = horizontalPadding, vertical = 0.dp),
+                modifier = Modifier.weight(1f).height(buttonHeight),
+            ) {
+                Icon(painterResource(iconRes), contentDescription = null, modifier = Modifier.size(iconSize))
+                Spacer(Modifier.width(6.dp))
+                Text(label, style = MaterialTheme.typography.labelLarge.copy(fontSize = fontSize), maxLines = 1)
+            }
+        },
+        menuContent = {},
+    )
     CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
         Surface(shape = CircleShape, color = pillColor, modifier = modifier.fillMaxWidth()) {
             ButtonGroup(
@@ -174,54 +180,15 @@ internal fun SegmentedTwoOptionBar(
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                 modifier = Modifier.fillMaxWidth().padding(3.dp),
             ) {
-                customItem(
-                    buttonGroupContent = {
-                        ToggleButton(
-                            checked = firstSelected,
-                            enabled = firstEnabled,
-                            onCheckedChange = {
-                                if (hapticOnSelect) view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                onSelectFirst()
-                            },
-                            shapes = ButtonGroupDefaults.connectedLeadingButtonShapes(),
-                            colors = toggleColors,
-                            contentPadding = PaddingValues(horizontal = horizontalPadding, vertical = 0.dp),
-                            modifier = Modifier.weight(1f).height(buttonHeight),
-                        ) {
-                            Icon(painterResource(firstIconRes), contentDescription = null, modifier = Modifier.size(iconSize))
-                            Spacer(Modifier.width(6.dp))
-                            Text(firstLabel, style = MaterialTheme.typography.labelLarge.copy(fontSize = fontSize), maxLines = 1)
-                        }
-                    },
-                    menuContent = {},
-                )
-                customItem(
-                    buttonGroupContent = {
-                        ToggleButton(
-                            checked = !firstSelected,
-                            onCheckedChange = {
-                                if (hapticOnSelect) view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                onSelectSecond()
-                            },
-                            shapes = ButtonGroupDefaults.connectedTrailingButtonShapes(),
-                            colors = toggleColors,
-                            contentPadding = PaddingValues(horizontal = horizontalPadding, vertical = 0.dp),
-                            modifier = Modifier.weight(1f).height(buttonHeight),
-                        ) {
-                            Icon(painterResource(secondIconRes), contentDescription = null, modifier = Modifier.size(iconSize))
-                            Spacer(Modifier.width(6.dp))
-                            Text(secondLabel, style = MaterialTheme.typography.labelLarge.copy(fontSize = fontSize), maxLines = 1)
-                        }
-                    },
-                    menuContent = {},
-                )
+                option(first = true, firstLabel, firstIconRes, firstEnabled, onSelectFirst)
+                option(first = false, secondLabel, secondIconRes, enabled = true, onSelectSecond)
             }
         }
     }
 }
 
 /**
- * Floating toggle pill above a card/dock, matching TTML Studio's Edit lyrics / Close editor pill.
+ * Floating Preferences / Collapse pill above a card/dock, matching TTML Studio's Edit lyrics / Close editor pill.
  * It shows and hides with a fade in place: no resize, slide or scale.
  */
 @Composable
@@ -230,8 +197,6 @@ internal fun FloatingTogglePill(
     expanded: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    collapsedLabel: String = "Preferences",
-    expandedLabel: String = "Collapse",
 ) {
     val colors = MaterialTheme.colorScheme
     val surfaces = LocalAppSurfaces.current
@@ -267,7 +232,7 @@ internal fun FloatingTogglePill(
                         label = "toggle pill label",
                     ) { open ->
                         Text(
-                            if (open) expandedLabel else collapsedLabel,
+                            if (open) "Collapse" else "Preferences",
                             style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
                             color = fg,
                             maxLines = 1,
@@ -275,6 +240,33 @@ internal fun FloatingTogglePill(
                     }
                 }
             }
+        }
+    }
+}
+
+/** Top of a panel that takes over a card or dock: back button, title and one line about what's inside. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun PanelHeader(title: String, subtitle: String, onBack: () -> Unit, enabled: Boolean = true) {
+    val colors = MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = onBack, enabled = enabled, shapes = IconButtonDefaults.shapes(), modifier = Modifier.size(40.dp)) {
+            Icon(painterResource(R.drawable.ic_back), contentDescription = "Back", tint = colors.onSurfaceVariant)
+        }
+        Spacer(Modifier.width(6.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                title,
+                style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
+                color = colors.onSurface,
+            )
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+                color = colors.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -288,8 +280,7 @@ internal fun FloatingReportCard(
     entries: List<ReportEntry>,
     covers: CoverLoader,
     onClose: () -> Unit,
-    reportKey: Any? = entries.firstOrNull()?.album?.key,
-    running: Boolean = false,
+    reportKey: Any?,
     bottomSpacer: Boolean = true,
     onExpandedChanged: (Boolean) -> Unit = {},
 ) {
@@ -298,7 +289,6 @@ internal fun FloatingReportCard(
     val shownSubtitle = rememberLastWhile(visible, subtitle)
     val shownEntries = rememberLastWhile(visible, entries)
     val shownReportKey = rememberLastWhile(visible, reportKey)
-    val shownRunning = rememberLastWhile(visible, running)
     val elev by animateDpAsState(if (visible) 12.dp else 0.dp, tween(160), label = "report shadow")
     val spacerH by animateDpAsState(if (bottomSpacer) 10.dp else 0.dp, AppMotion.SpatialDp, label = "report spacer")
     SideEffect { if (!visible) onExpandedChanged(false) }
@@ -322,7 +312,6 @@ internal fun FloatingReportCard(
                         covers = covers,
                         onClose = onClose,
                         reportKey = shownReportKey,
-                        running = shownRunning,
                         onExpandedChanged = onExpandedChanged,
                     )
                 }

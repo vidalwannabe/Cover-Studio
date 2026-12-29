@@ -106,7 +106,7 @@ import com.vidal.coverstudio.update.Updater
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 class MainActivity : ComponentActivity() {
 
-    private val prefs by lazy { getSharedPreferences(AppPrefs.PREFS_NAME, MODE_PRIVATE) }
+    private val prefs by lazy { AppPrefs.of(this) }
     private val nf: NumberFormat = NumberFormat.getIntegerInstance(Locale.US)
     private val deadZone = NavDeadZone(this)
     private lateinit var covers: CoverLoader
@@ -265,7 +265,7 @@ class MainActivity : ComponentActivity() {
             listResetTick++
         }
         syncTracksFromJob()
-        if (ScanJob.needsRescan && !ScanJob.running) {
+        if (ScanJob.needsRescan && !ScanJob.running && !CoverDownloadManager.isBusy()) {
             ScanJob.needsRescan = false
             rescan()
         }
@@ -347,9 +347,7 @@ class MainActivity : ComponentActivity() {
         }
         val tracks = allTracks.filter { it.albumKey == cur.key }
         if (tracks.isNotEmpty()) {
-            selectedAlbum = AlbumLibrary.toAlbumItem(
-                AlbumLibrary.Row.Group(cur.key, tracks, 0, artist = false, parent = null, shown = tracks, open = false),
-            )
+            selectedAlbum = AlbumLibrary.toAlbumItem(AlbumLibrary.Group(cur.key, tracks))
         }
     }
 
@@ -422,6 +420,8 @@ class MainActivity : ComponentActivity() {
 
     private fun rescan() {
         if (CoverDownloadManager.isBusy()) {
+            // Runs the next time the app comes to the front with nothing downloading
+            ScanJob.needsRescan = true
             toast("Wait until the cover download finishes.")
             return
         }
@@ -442,13 +442,12 @@ class MainActivity : ComponentActivity() {
 
     private fun onScanDone(done: ScanDone) {
         missingPermission = done.missingPermission
-        done.result.errors.firstOrNull()?.let { toast("Can't scan $it") }
+        if (done.result.failed) toast("Couldn't scan the library. Try again.")
         val snapshot = ScanJob.tracksSnapshot()
         val expectedGen = listStateGen
         Thread {
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DEFAULT)
             library.invalidate()
-            val lead = library.leadTracks(snapshot, LEAD_ROWS)
             val (builtTree, builtCounts) = library.buildTreeAndCounts(snapshot, Filter.PARENTS)
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
@@ -466,7 +465,7 @@ class MainActivity : ComponentActivity() {
                 appliedScanDoneId = done.id
                 fadeCountsTrigger++
             }
-            covers.preload(lead) {}
+            covers.preload(builtTree.take(LEAD_ROWS).map { it.row.tracks.first() })
         }.start()
     }
 
@@ -481,8 +480,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun toggleGroupOpen(key: String) {
-        val (_, nextTree) = library.toggleOpenInTree(tree, key)
-        tree = nextTree
+        tree = library.toggleOpen(tree, key)
     }
 
     /** Reads the library's filters back into the UI and jumps the list and chips to the top. */
@@ -614,17 +612,16 @@ class MainActivity : ComponentActivity() {
         }
 
         LaunchedEffect(Unit) {
-            var initialized = false
+            // What the list shows now: a search cut short by the next keystroke already changed the
+            // library's query, so that alone can't tell whether the list is up to date
+            var shownQuery = library.query
             snapshotFlow { query }
+                .drop(1)
                 .collectLatest { q ->
-                    if (!initialized) {
-                        initialized = true
-                        return@collectLatest
-                    }
                     var snapTracks = allTracks
                     var result = withContext(Dispatchers.Default) {
-                        if (!library.updateQuery(q)) return@withContext null
-                        library.buildTreeAndCounts(snapTracks, Filter.PARENTS)
+                        library.updateQuery(q)
+                        if (library.query == shownQuery) null else library.buildTreeAndCounts(snapTracks, Filter.PARENTS)
                     } ?: return@collectLatest
                     val latestTracks = allTracks
                     if (latestTracks != snapTracks) {
@@ -636,7 +633,8 @@ class MainActivity : ComponentActivity() {
                     listState.requestScrollToItem(0)
                     tree = result.first
                     applyCounts(result.second)
-                    searching = library.query.isNotEmpty()
+                    shownQuery = library.query
+                    searching = shownQuery.isNotEmpty()
                     listResetTick++
                 }
         }
@@ -802,11 +800,7 @@ class MainActivity : ComponentActivity() {
                 onRescan = { rescanFromHeader() },
                 onOpenSettings = { openSettings() },
                 downloadsRunning = batchState.running,
-                downloadsProgress = {
-                    val b = CoverDownloadManager.batchState.value
-                    if (b.total == 0 || (b.done == 0 && b.albumProgress <= 0.01f)) null
-                    else ((b.done + b.albumProgress) / b.total).coerceIn(0f, 1f)
-                },
+                downloadsProgress = { batchState.fraction.takeUnless { batchState.starting } },
                 onOpenDownloads = {
                     if (searchFocused) focusManager.clearFocus(force = true)
                     downloadsOpen = true
@@ -848,7 +842,10 @@ class MainActivity : ComponentActivity() {
                 covers = covers,
                 nf = nf,
                 onBack = { downloadsOpen = false },
-                onOpenAlbum = { album -> openAlbum(album) },
+                // The session keeps albums as they were when queued; a scan since then replaced their tracks
+                onOpenAlbum = { album ->
+                    openAlbum(library.sortedAlbums(allTracks, setOf(album.key)).firstOrNull() ?: album)
+                },
                 modifier = Modifier.zIndex(3.2f),
             )
 
@@ -922,7 +919,7 @@ class MainActivity : ComponentActivity() {
                 pickTopPx = headerHeightPx,
             )
             // While a batch waits on a pick, touches outside the card do nothing
-            if (batchState.running && batchState.pick != null && selectedAlbum == null) {
+            if (batchState.pick != null && selectedAlbum == null) {
                 Box(
                     Modifier
                         .fillMaxSize()

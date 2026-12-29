@@ -20,10 +20,8 @@ import java.io.File
 import java.security.MessageDigest
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.ThreadFactory
-import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -63,8 +61,8 @@ class CoverLoader(context: Context, private val sizePx: Int) {
         tree: Uri,
         coverId: String?,
         firstTrackId: String,
-        mediaId: Long? = null,
-        staticMediaId: Long? = null,
+        mediaId: Long?,
+        staticMediaId: Long?,
         done: (Bitmap?) -> Unit,
     ) {
         val k = cacheKey(key, coverId)
@@ -76,27 +74,13 @@ class CoverLoader(context: Context, private val sizePx: Int) {
         }
     }
 
-    fun preload(tracks: List<Track>, done: () -> Unit) {
-        val albums = tracks.distinctBy { it.albumKey }
-        if (albums.isEmpty()) {
-            main.post(done)
-            return
-        }
-        Thread {
-            val latch = CountDownLatch(albums.size)
-            for (t in albums) {
-                preloadPool.execute {
-                    try {
-                        fetch(t.albumKey, t.tree, t.coverId, t.docId, t.media?.id, t.staticMediaId)
-                    } catch (_: Throwable) {
-                    } finally {
-                        latch.countDown()
-                    }
-                }
+    /** Loads the covers of [tracks] into the cache ahead of the list that will show them. */
+    fun preload(tracks: List<Track>) {
+        for (t in tracks.distinctBy { it.albumKey }) {
+            preloadPool.execute {
+                runCatching { fetch(t.albumKey, t.tree, t.coverId, t.docId, t.media?.id, t.staticMediaId) }
             }
-            try { latch.await(3, TimeUnit.SECONDS) } catch (_: InterruptedException) { }
-            main.post(done)
-        }.apply { isDaemon = true }.start()
+        }
     }
 
     private fun fetch(
@@ -104,8 +88,8 @@ class CoverLoader(context: Context, private val sizePx: Int) {
         tree: Uri,
         coverId: String?,
         firstTrackId: String,
-        mediaId: Long? = null,
-        staticMediaId: Long? = null,
+        mediaId: Long?,
+        staticMediaId: Long?,
     ): Bitmap? {
         val k = cacheKey(key, coverId)
         cache.get(k)?.let { return it }

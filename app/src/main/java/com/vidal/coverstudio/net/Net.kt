@@ -1,7 +1,6 @@
 package com.vidal.coverstudio.net
 
 import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
 import java.io.OutputStream
 import java.net.HttpURLConnection
@@ -18,27 +17,27 @@ internal fun JSONObject.optNonBlank(k: String): String? =
  * (required for coverartarchive.org -> archive.org 307 redirects) and cancellation checks.
  */
 object Net {
-    const val USER_AGENT = "CoverStudio/0.1 (https://github.com/vidalwannabe)"
+    private const val USER_AGENT = "CoverStudio/0.1 (https://github.com/vidalwannabe)"
 
+    /** Keeps calls at least [intervalMs] apart; safe to share between threads. */
     fun pacer(intervalMs: Long): (() -> Boolean) -> Unit {
         val lock = Any()
-        var last = 0L
+        var last = System.nanoTime() - intervalMs * 1_000_000
         return { isCancelled ->
             synchronized(lock) {
                 while (true) {
                     if (isCancelled()) throw IOException("Cancelled")
-                    val wait = intervalMs - (System.currentTimeMillis() - last)
+                    val wait = intervalMs - (System.nanoTime() - last) / 1_000_000
                     if (wait <= 0L) break
                     Thread.sleep(minOf(wait, 100L))
                 }
-                last = System.currentTimeMillis()
+                last = System.nanoTime()
             }
         }
     }
 
     private fun openFollowingRedirects(
         startUrl: String,
-        userAgent: String,
         connectTimeoutMs: Int,
         readTimeoutMs: Int,
         isCancelled: () -> Boolean,
@@ -50,7 +49,7 @@ object Net {
             val con = URL(current).openConnection() as HttpURLConnection
             try {
                 con.instanceFollowRedirects = false
-                con.setRequestProperty("User-Agent", userAgent)
+                con.setRequestProperty("User-Agent", USER_AGENT)
                 con.connectTimeout = connectTimeoutMs
                 con.readTimeout = readTimeoutMs
                 for ((k, v) in headers) con.setRequestProperty(k, v)
@@ -73,15 +72,12 @@ object Net {
 
     fun getBytes(
         url: String,
-        userAgent: String = USER_AGENT,
         label: String = "HTTP",
         pace: (() -> Boolean) -> Unit = {},
-        connectTimeoutMs: Int = 20_000,
-        readTimeoutMs: Int = 30_000,
         isCancelled: () -> Boolean = { false },
     ): ByteArray? {
         pace(isCancelled)
-        val con = openFollowingRedirects(url, userAgent, connectTimeoutMs, readTimeoutMs, isCancelled)
+        val con = openFollowingRedirects(url, 20_000, 30_000, isCancelled)
         try {
             return when (val code = con.responseCode) {
                 200 -> con.inputStream.use { it.readBytes() }
@@ -102,13 +98,10 @@ object Net {
         url: String,
         maxBytes: Int,
         label: String = "HTTP",
-        userAgent: String = USER_AGENT,
-        connectTimeoutMs: Int = 15_000,
-        readTimeoutMs: Int = 20_000,
         isCancelled: () -> Boolean = { false },
     ): ByteArray? {
         val con = openFollowingRedirects(
-            url, userAgent, connectTimeoutMs, readTimeoutMs, isCancelled,
+            url, 15_000, 20_000, isCancelled,
             headers = mapOf("Range" to "bytes=0-${maxBytes - 1}"),
         )
         try {
@@ -134,43 +127,32 @@ object Net {
 
     fun getText(
         url: String,
-        userAgent: String = USER_AGENT,
         label: String = "HTTP",
         pace: (() -> Boolean) -> Unit = {},
         isCancelled: () -> Boolean = { false },
-    ): String? = getBytes(url, userAgent, label, pace, isCancelled = isCancelled)?.toString(Charsets.UTF_8)
+    ): String? = getBytes(url, label, pace, isCancelled)?.toString(Charsets.UTF_8)
 
+    /** Downloads [url] into [destFile]; [onProgress] gets 0..1, and nothing when the size is unknown. */
     fun downloadToFile(
         url: String,
         destFile: File,
-        userAgent: String = USER_AGENT,
-        label: String = "Download",
-        onProgress: (Long, Long) -> Unit = { _, _ -> },
+        label: String,
+        onProgress: (Float) -> Unit = {},
         isCancelled: () -> Boolean = { false },
     ) {
         destFile.parentFile?.mkdirs()
-        FileOutputStream(destFile).use { out ->
-            streamUrl(url, out, userAgent, label, onProgress, isCancelled)
-        }
+        destFile.outputStream().use { appendTo(it, url, label, onProgress, isCancelled) }
     }
 
-    fun appendUrlToStream(
-        url: String,
+    /** Copies the body of [url] to the end of [out], without closing it. */
+    fun appendTo(
         out: OutputStream,
-        userAgent: String = USER_AGENT,
-        label: String = "Segment",
-        isCancelled: () -> Boolean = { false },
-    ): Long = streamUrl(url, out, userAgent, label, { _, _ -> }, isCancelled)
-
-    private fun streamUrl(
         url: String,
-        out: OutputStream,
-        userAgent: String,
         label: String,
-        onProgress: (Long, Long) -> Unit,
-        isCancelled: () -> Boolean,
-    ): Long {
-        val con = openFollowingRedirects(url, userAgent, 25_000, 60_000, isCancelled)
+        onProgress: (Float) -> Unit = {},
+        isCancelled: () -> Boolean = { false },
+    ) {
+        val con = openFollowingRedirects(url, 25_000, 60_000, isCancelled)
         try {
             val code = con.responseCode
             if (code != 200) throw HttpStatusException(code, "$label returned HTTP $code")
@@ -184,10 +166,10 @@ object Net {
                     if (n <= 0) break
                     out.write(buf, 0, n)
                     written += n
-                    onProgress(written, total)
+                    if (total > 0) onProgress((written.toFloat() / total).coerceIn(0f, 1f))
                 }
             }
-            return written
+            if (total > 0 && written != total) throw IOException("$label download was cut short")
         } finally {
             runCatching { con.disconnect() }
         }

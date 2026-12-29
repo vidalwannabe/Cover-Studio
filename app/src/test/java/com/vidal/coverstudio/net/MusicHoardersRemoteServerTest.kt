@@ -187,4 +187,15 @@ class MusicHoardersRemoteServerTest {
             server.stop()
         }
     }
+
+    @Test
+    fun serverReportsWhenNobodyPicksInTime() {
+        val timedOut = CountDownLatch(1)
+        val server = MusicHoardersRemoteServer(onPick = {}, timeoutMs = 200L, onTimeout = { timedOut.countDown() })
+        try {
+            assertTrue(timedOut.await(3, TimeUnit.SECONDS))
+        } finally {
+            server.stop()
+        }
+    }
 }

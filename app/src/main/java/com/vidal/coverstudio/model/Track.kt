@@ -7,7 +7,7 @@ import java.util.Locale
 class Track(
     val tree: Uri,
     val dirId: String,
-    @Volatile var docId: String,
+    val docId: String,
     val name: String,
     /** Folder label ("Artist  ·  Album"). */
     val folder: String,
@@ -15,7 +15,7 @@ class Track(
     @Volatile var staticCoverName: String? = null,
     @Volatile var animatedCoverId: String? = null,
     @Volatile var animatedCoverName: String? = null,
-    @Volatile var mtime: Long = 0,
+    val mtime: Long = 0,
     val trackCount: Int = 1,
     @Volatile var staticMediaId: Long? = null,
     @Volatile var staticCoverWidth: Int = 0,
@@ -63,22 +63,6 @@ class Track(
         animatedCoverWidth = f.animatedCoverWidth
         animatedCoverHeight = f.animatedCoverHeight
         animatedCoverCodec = f.animatedCoverCodec
-    }
-
-    fun clearStaticCover() {
-        staticCoverId = null
-        staticCoverName = null
-        staticMediaId = null
-        staticCoverWidth = 0
-        staticCoverHeight = 0
-    }
-
-    fun clearAnimatedCover() {
-        animatedCoverId = null
-        animatedCoverName = null
-        animatedCoverWidth = 0
-        animatedCoverHeight = 0
-        animatedCoverCodec = null
     }
 
     data class Media(

@@ -1,7 +1,7 @@
 package com.vidal.coverstudio.model
 
-import com.vidal.coverstudio.cover.AnimatedAvailability
 import android.net.Uri
+import com.vidal.coverstudio.cover.AnimatedAvailability
 
 data class AlbumItem(
     val key: String,
@@ -25,24 +25,18 @@ data class AlbumItem(
  */
 class AlbumLibrary {
 
-    sealed class Row {
-        abstract val stableKey: String
-
-        class Group(
-            val key: String,
-            val tracks: List<Track>,
-            val depth: Int,
-            val artist: Boolean,
-            val parent: String?,
-            val shown: List<Track>,
-            val open: Boolean,
-        ) : Row() {
-            override val stableKey get() = "g:$key"
-        }
-    }
+    /** One album, or one artist with its albums. [shown]: the tracks that pass the chips and the search. */
+    class Group(
+        val key: String,
+        val tracks: List<Track>,
+        val depth: Int = 0,
+        val artist: Boolean = false,
+        val shown: List<Track> = tracks,
+        val open: Boolean = false,
+    )
 
     class GroupNode(
-        val row: Row.Group,
+        val row: Group,
         val children: List<GroupNode>,
     )
 
@@ -66,21 +60,12 @@ class AlbumLibrary {
 
     private val lock = Any()
 
-    private class ViewSnap(
-        val effectiveSort: Sort,
-        val narrowed: Boolean,
-    )
+    /** Grouped by artist, sorting by artist only says how to order the albums inside: by name. */
+    val effectiveSort: Sort get() = if (groupByArtist && sort == Sort.ARTIST) Sort.ALBUM else sort
 
-    @Volatile private var viewSnap = ViewSnap(Sort.MODIFIED, false)
-
-    private fun refreshSnapLocked() {
-        val effSort = if (groupByArtist && sort == Sort.ARTIST) Sort.ALBUM else sort
-        val isNarrowed = (parentFilter != null && parentFilter != Filter.ALL) || formatFilters.isNotEmpty() || normQuery.isNotEmpty()
-        viewSnap = ViewSnap(effSort, isNarrowed)
-    }
-
-    val effectiveSort: Sort get() = viewSnap.effectiveSort
-    val narrowed: Boolean get() = viewSnap.narrowed
+    /** A chip or the search is hiding part of the library. */
+    val narrowed: Boolean
+        get() = (parentFilter != null && parentFilter != Filter.ALL) || formatFilters.isNotEmpty() || normQuery.isNotEmpty()
 
     private val expanded = mutableSetOf<String>()
     private val searchClosed = mutableSetOf<String>()
@@ -92,31 +77,20 @@ class AlbumLibrary {
 
     fun invalidate() = synchronized(lock) { version++ }
 
-    fun isOpen(key: String): Boolean = synchronized(lock) {
-        if (query.isEmpty()) key in expanded else key !in searchClosed
-    }
+    private fun isOpen(key: String): Boolean = if (query.isEmpty()) key in expanded else key !in searchClosed
 
-    fun toggleOpen(key: String): Boolean = synchronized(lock) {
+    /** Opens or closes the artist [key] and returns [current] with that row updated. */
+    fun toggleOpen(current: List<GroupNode>, key: String): List<GroupNode> = synchronized(lock) {
         val opening = !isOpen(key)
         if (query.isEmpty()) {
-            if (opening) expanded += key else expanded.remove(key)
+            if (opening) expanded += key else expanded -= key
         } else {
-            if (opening) searchClosed.remove(key) else searchClosed += key
+            if (opening) searchClosed -= key else searchClosed += key
         }
-        opening
-    }
-
-    fun toggleOpenInTree(current: List<GroupNode>, key: String): Pair<Boolean, List<GroupNode>> = synchronized(lock) {
-        val opened = toggleOpen(key)
-        val updated = current.map { node ->
-            if (node.row.key == key) {
-                val r = node.row
-                GroupNode(Row.Group(r.key, r.tracks, r.depth, r.artist, r.parent, r.shown, opened), node.children)
-            } else {
-                node
-            }
+        current.map { node ->
+            val r = node.row
+            if (r.key == key) GroupNode(Group(r.key, r.tracks, r.depth, r.artist, r.shown, opening), node.children) else node
         }
-        opened to updated
     }
 
     fun updateQuery(v: String): Boolean = synchronized(lock) {
@@ -125,7 +99,6 @@ class AlbumLibrary {
         query = t
         normQuery = Track.norm(t)
         searchClosed.clear()
-        refreshSnapLocked()
         true
     }
 
@@ -140,7 +113,6 @@ class AlbumLibrary {
         if (f?.key != parentFilter?.key) missing = false
         parentFilter = f
         if (!keepFormats) formatFilters = emptyList()
-        refreshSnapLocked()
         true
     }
 
@@ -154,7 +126,6 @@ class AlbumLibrary {
             parentFilter = Filter.ALL
             missing = false
         }
-        refreshSnapLocked()
         true
     }
 
@@ -162,7 +133,6 @@ class AlbumLibrary {
     fun setMissing(v: Boolean): Boolean = synchronized(lock) {
         if (v == missing || (v && parentFilter?.missingTest == null)) return@synchronized false
         missing = v
-        refreshSnapLocked()
         true
     }
 
@@ -170,7 +140,6 @@ class AlbumLibrary {
         if (s == sort && asc == ascending) return@synchronized false
         sort = s
         ascending = asc
-        refreshSnapLocked()
         true
     }
 
@@ -178,7 +147,6 @@ class AlbumLibrary {
         if (v == groupByArtist) return@synchronized false
         groupByArtist = v
         version++
-        refreshSnapLocked()
         true
     }
 
@@ -194,9 +162,7 @@ class AlbumLibrary {
     private fun matchesAlbumLocked(tracks: List<Track>): Boolean =
         matchesQueryAlbumLocked(tracks) && matchesFilterAlbumLocked(tracks)
 
-    fun counts(all: List<Track>, parents: List<Filter> = Filter.PARENTS): FilterCounts = synchronized(lock) {
-        countsLocked(all, parents)
-    }
+    fun counts(all: List<Track>, parents: List<Filter> = Filter.PARENTS): FilterCounts = synchronized(lock) { countsLocked(all, parents) }
 
     /**
      * Computes album counts for the parent chips and the format chips, both against the
@@ -277,35 +243,6 @@ class AlbumLibrary {
         }
     }
 
-    fun leadTracks(all: List<Track>, n: Int): List<Track> = synchronized(lock) {
-        regroup(all)
-        if (groupByArtist) {
-            searchRanked().asSequence()
-                .mapNotNull { (_, albumsInside) ->
-                    albumRanked(albumsInside).asSequence()
-                        .filter { (_, songs) -> matchesAlbumLocked(songs) }
-                        .mapNotNull { (_, songs) -> songs.firstOrNull() }
-                        .firstOrNull()
-                }
-                .take(n)
-                .toList()
-        } else {
-            albumGroups.asSequence()
-                .filter { (_, songs) -> matchesAlbumLocked(songs) }
-                .mapNotNull { (_, songs) -> songs.firstOrNull() }
-                .take(n)
-                .toList()
-        }
-    }
-
-    private fun searchRanked() = if (normQuery.isEmpty()) artistGroups else artistGroups.sortedBy { (artist, albumsInside) ->
-        when {
-            artist.value.first().artistSort.contains(normQuery) -> 0
-            albumsInside.any { it.value.first().albumSort.contains(normQuery) } -> 1
-            else -> 2
-        }
-    }
-
     fun buildTree(all: List<Track>): List<GroupNode> = synchronized(lock) { buildTreeLocked(all) }
 
     fun buildTreeAndCounts(all: List<Track>, parents: List<Filter> = Filter.PARENTS): Pair<List<GroupNode>, FilterCounts> = synchronized(lock) {
@@ -314,47 +251,28 @@ class AlbumLibrary {
 
     private fun buildTreeLocked(all: List<Track>): List<GroupNode> {
         regroup(all)
-        val hasQuery = normQuery.isNotEmpty()
-        fun albumNodes(groups: List<Map.Entry<String, List<Track>>>, depth: Int, parent: String?): List<GroupNode> {
-            val out = ArrayList<GroupNode>(groups.size)
-            for ((key, group) in groups) {
-                if (!matchesAlbumLocked(group)) continue
-                val row = Row.Group(key, group, depth, artist = false, parent = parent, shown = group, open = false)
-                out += GroupNode(row, emptyList())
-            }
-            return out
+        fun albumNodes(groups: List<Map.Entry<String, List<Track>>>, depth: Int): List<GroupNode> = groups
+            .filter { (_, tracks) -> matchesAlbumLocked(tracks) }
+            .map { (key, tracks) -> GroupNode(Group(key, tracks, depth), emptyList()) }
+        if (!groupByArtist) return albumNodes(albumGroups, 0)
+
+        // While searching, names that match come first: the artist's, then one of its albums'
+        fun albumMatches(n: GroupNode) = n.row.tracks.first().albumSort.contains(normQuery)
+        fun rank(artist: GroupNode) = when {
+            artist.row.tracks.first().artistSort.contains(normQuery) -> 0
+            artist.children.any(::albumMatches) -> 1
+            else -> 2
         }
-        if (!groupByArtist) return albumNodes(albumGroups, 0, null)
-        val out = ArrayList<Pair<Int, GroupNode>>(artistGroups.size)
-        for ((artist, albumsInside) in artistGroups) {
-            val (key, group) = artist
-            val matchedAlbums = ArrayList<GroupNode>(albumsInside.size)
-            val artistShown = ArrayList<Track>(group.size)
-            for ((albumKey, albumGroup) in albumsInside) {
-                if (!matchesAlbumLocked(albumGroup)) continue
-                artistShown.addAll(albumGroup)
-                val albumRow = Row.Group(albumKey, albumGroup, 1, artist = false, parent = key, shown = albumGroup, open = false)
-                matchedAlbums += GroupNode(albumRow, emptyList())
-            }
-            if (matchedAlbums.isEmpty()) continue
-            val finalAlbums = if (hasQuery) {
-                matchedAlbums.sortedBy { if (it.row.tracks.first().albumSort.contains(normQuery)) 0 else 1 }
-            } else {
-                matchedAlbums
-            }
-            val rank = if (!hasQuery) {
-                0
-            } else {
-                when {
-                    group.first().artistSort.contains(normQuery) -> 0
-                    matchedAlbums.any { it.row.tracks.first().albumSort.contains(normQuery) } -> 1
-                    else -> 2
-                }
-            }
-            val row = Row.Group(key, group, 0, artist = true, parent = null, shown = artistShown, open = isOpen(key))
-            out += rank to GroupNode(row, finalAlbums)
+        val artists = artistGroups.mapNotNull { (artist, albumsInside) ->
+            val albums = albumNodes(albumsInside, 1)
+            if (albums.isEmpty()) return@mapNotNull null
+            val (key, tracks) = artist
+            GroupNode(
+                Group(key, tracks, artist = true, shown = albums.flatMap { it.row.tracks }, open = isOpen(key)),
+                if (normQuery.isEmpty()) albums else albums.sortedBy { if (albumMatches(it)) 0 else 1 },
+            )
         }
-        return if (hasQuery) out.sortedBy { it.first }.map { it.second } else out.map { it.second }
+        return if (normQuery.isEmpty()) artists else artists.sortedBy(::rank)
     }
 
     /** Returns albums in [all] ordered by the library's current sort (and artist grouping), optionally filtered to [keys]. */
@@ -365,21 +283,13 @@ class AlbumLibrary {
         } else {
             albumGroups
         }
-        val filtered = if (keys == null) entries else entries.filter { it.key in keys }
-        filtered.map { (key, tracks) ->
-            toAlbumItem(Row.Group(key, tracks, 0, artist = false, parent = null, shown = tracks, open = false))
-        }
+        entries.filter { keys == null || it.key in keys }.map { (key, tracks) -> toAlbumItem(Group(key, tracks)) }
     }
-
-    private fun albumRanked(albums: List<Map.Entry<String, List<Track>>>) =
-        if (normQuery.isEmpty()) albums else albums.sortedBy { if (it.value.first().albumSort.contains(normQuery)) 0 else 1 }
 
     companion object {
         /** Every album of [all], ignoring chips and search. */
         fun allAlbums(all: List<Track>): List<AlbumItem> =
-            all.groupBy { it.albumKey }.map { (key, tracks) ->
-                toAlbumItem(Row.Group(key, tracks, 0, artist = false, parent = null, shown = tracks, open = false))
-            }
+            all.groupBy { it.albumKey }.map { (key, tracks) -> toAlbumItem(Group(key, tracks)) }
 
         /** Every album of [all] sorted according to [sort], [ascending], and [groupByArtist]. */
         fun allAlbumsSorted(
@@ -387,25 +297,16 @@ class AlbumLibrary {
             sort: Sort,
             ascending: Boolean,
             groupByArtist: Boolean = false,
-            keys: Set<String>? = null,
         ): List<AlbumItem> = AlbumLibrary().apply {
             setSort(sort, ascending)
             updateGroupByArtist(groupByArtist)
-        }.sortedAlbums(all, keys)
+        }.sortedAlbums(all)
 
-        fun visibleAlbums(tree: List<GroupNode>): List<AlbumItem> {
-            val out = ArrayList<AlbumItem>(tree.size)
-            for (n in tree) {
-                if (n.row.artist) {
-                    for (c in n.children) out += toAlbumItem(c.row)
-                } else {
-                    out += toAlbumItem(n.row)
-                }
-            }
-            return out
-        }
+        /** The albums of [tree], in order, inside or outside artists. */
+        fun visibleAlbums(tree: List<GroupNode>): List<AlbumItem> =
+            tree.flatMap { n -> if (n.row.artist) n.children else listOf(n) }.map { toAlbumItem(it.row) }
 
-        fun toAlbumItem(row: Row.Group): AlbumItem {
+        fun toAlbumItem(row: Group): AlbumItem {
             val first = row.tracks.first()
             val dirs = row.tracks.map { it.tree to it.dirId }.distinct()
             val staticName = row.tracks.firstNotNullOfOrNull { it.staticCoverName }

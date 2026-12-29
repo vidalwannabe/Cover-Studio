@@ -73,6 +73,8 @@ object MusicHoardersPicker {
                         )
                     }
                 },
+                // Nobody picked in time: without this the notification would wait forever
+                onTimeout = { cancel(app) },
             )
             activeServer = server
             _waitingAlbumKey.value = album.key

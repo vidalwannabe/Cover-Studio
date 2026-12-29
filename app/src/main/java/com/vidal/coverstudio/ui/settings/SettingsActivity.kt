@@ -98,6 +98,7 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import com.vidal.coverstudio.BuildConfig
 import com.vidal.coverstudio.R
 import com.vidal.coverstudio.cover.AnimatedAvailability
 import com.vidal.coverstudio.cover.AvailabilityChecker
@@ -106,7 +107,6 @@ import com.vidal.coverstudio.model.MusicFolder
 import com.vidal.coverstudio.net.AnimatedQualityPref
 import com.vidal.coverstudio.net.StaticFormat
 import com.vidal.coverstudio.net.StaticQuality
-import com.vidal.coverstudio.scan.MediaPermissions
 import com.vidal.coverstudio.scan.ScanJob
 import com.vidal.coverstudio.ui.NavDeadZone
 import com.vidal.coverstudio.ui.components.AppDropdownMenu
@@ -116,7 +116,6 @@ import com.vidal.coverstudio.ui.theme.AppTheme
 import com.vidal.coverstudio.ui.theme.Appearance
 import com.vidal.coverstudio.ui.theme.LocalAppFonts
 import com.vidal.coverstudio.ui.theme.LocalAppSurfaces
-import com.vidal.coverstudio.ui.theme.appVersionName
 import com.vidal.coverstudio.ui.theme.groupItemColors
 import com.vidal.coverstudio.ui.theme.groupItemShapes
 import com.vidal.coverstudio.ui.theme.plural
@@ -132,7 +131,7 @@ class SettingsActivity : ComponentActivity() {
 
     private val deadZone = NavDeadZone(this)
     override fun dispatchTouchEvent(e: MotionEvent): Boolean = !deadZone.swallow(e) && super.dispatchTouchEvent(e)
-    private val prefs by lazy { getSharedPreferences(AppPrefs.PREFS_NAME, MODE_PRIVATE) }
+    private val prefs by lazy { AppPrefs.of(this) }
     private val nf: NumberFormat = NumberFormat.getIntegerInstance(Locale.US)
 
     // Appearance
@@ -149,7 +148,6 @@ class SettingsActivity : ComponentActivity() {
     private var animName by mutableStateOf(AppPrefs.DEFAULT_COVER_NAME)
     private var animTall by mutableStateOf(true)
     private var animQuality by mutableStateOf(AnimatedQualityPref.Q1920_HEVC.key)
-    private var animDeepSearch by mutableStateOf(false)
     private var animFallbackUp by mutableStateOf(false)
 
     // Downloads — Static
@@ -173,16 +171,6 @@ class SettingsActivity : ComponentActivity() {
     }
 
     private val notificationsPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
-
-    private val mediaPermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ ->
-        prefs.edit().putBoolean(AppPrefs.MEDIA_PERM_ASKED, true).apply()
-        if (MediaPermissions.hasAudio(this) && folders.isNotEmpty()) {
-            ScanJob.needsRescan = false
-            ScanJob.request(this)
-        } else if (!MediaPermissions.hasAudio(this)) {
-            Toast.makeText(this, "Media permission is needed to list albums via MediaStore.", Toast.LENGTH_SHORT).show()
-        }
-    }
 
     private fun requestNotificationsIfNeeded() {
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -209,7 +197,6 @@ class SettingsActivity : ComponentActivity() {
         animName = AppPrefs.animName(prefs)
         animTall = AppPrefs.animTall(prefs)
         animQuality = AppPrefs.animQuality(prefs).key
-        animDeepSearch = AppPrefs.animDeepSearch(prefs)
         animFallbackUp = AppPrefs.animFallbackUp(prefs)
 
         staticName = AppPrefs.staticName(prefs)
@@ -269,7 +256,6 @@ class SettingsActivity : ComponentActivity() {
             .putString(AppPrefs.ANIM_NAME, cleanAnimName)
             .putBoolean(AppPrefs.ANIM_TALL, animTall)
             .putString(AppPrefs.ANIM_QUALITY, animQuality)
-            .putBoolean(AppPrefs.ANIM_DEEP_SEARCH, animDeepSearch)
             .putBoolean(AppPrefs.ANIM_FALLBACK_UP, animFallbackUp)
             .putString(AppPrefs.STATIC_NAME, cleanStaticName)
             .putString(AppPrefs.STATIC_QUALITY, staticQuality)
@@ -377,7 +363,7 @@ class SettingsActivity : ComponentActivity() {
 
     @Composable
     private fun RootPage() {
-        val version = remember { appVersionName() }
+        val version = BuildConfig.VERSION_NAME
         val librarySummary = if (folders.isEmpty()) "No folders yet" else nf.plural(folders.size, "folder", "folders")
         Spacer(Modifier.height(8.dp))
         Group {
@@ -394,11 +380,11 @@ class SettingsActivity : ComponentActivity() {
         Group {
             val themeValues = listOf("system", "light", "dark")
             item {
-                ChoiceRow("Theme", null, listOf("Follow system", "Light", "Dark"), themeValues.indexOf(theme).coerceAtLeast(0), it) { i ->
+                ChoiceRow("Theme", listOf("Follow system", "Light", "Dark"), themeValues.indexOf(theme).coerceAtLeast(0), it) { i ->
                     theme = themeValues[i]; commit()
                 }
             }
-            if (android.os.Build.VERSION.SDK_INT >= 31) {
+            if (Build.VERSION.SDK_INT >= 31) {
                 item { SwitchRow("Dynamic colors", dynamic, it, AnnotatedString("Use colors from your wallpaper.")) { v -> dynamic = v; commit() } }
             }
             item { SwitchRow("Pure black", black, it, AnnotatedString("Black background in dark mode, for AMOLED screens.")) { v -> black = v; commit() } }
@@ -438,14 +424,14 @@ class SettingsActivity : ComponentActivity() {
             }
             item {
                 val opts = listOf("Square", "Tall")
-                ChoiceRow("Aspect variant", null, opts, if (animTall) 1 else 0, it) { i ->
+                ChoiceRow("Aspect variant", opts, if (animTall) 1 else 0, it) { i ->
                     animTall = i == 1; commit()
                 }
             }
             item {
                 val entries = AnimatedQualityPref.entries
                 // Follows the aspect above; rows line up, so switching aspect keeps the equivalent option
-                ChoiceRow("Default quality", null, entries.map { e -> e.label(animTall) }, entries.indexOf(AnimatedQualityPref.of(animQuality)), it) { i ->
+                ChoiceRow("Default quality", entries.map { e -> e.label(animTall) }, entries.indexOf(AnimatedQualityPref.of(animQuality)), it) { i ->
                     animQuality = entries[i].key; commit()
                 }
             }
@@ -459,14 +445,6 @@ class SettingsActivity : ComponentActivity() {
                             "If no better quality uses the same codec, falls back to a worse one.",
                     ),
                 ) { v -> animFallbackUp = v; commit() }
-            }
-            item {
-                SwitchRow(
-                    "Deep search",
-                    animDeepSearch,
-                    it,
-                    AnnotatedString(AvailabilityChecker.DEEP_SEARCH_SUBTITLE),
-                ) { v -> animDeepSearch = v; commit() }
             }
             item {
                 // Albums from the last scan; the check runs in the background and shows its
@@ -544,13 +522,13 @@ class SettingsActivity : ComponentActivity() {
             }
             item {
                 val entries = StaticQuality.entries
-                ChoiceRow("Default quality", null, entries.map { e -> e.label }, entries.indexOf(StaticQuality.of(staticQuality)), it) { i ->
+                ChoiceRow("Default quality", entries.map { e -> e.label }, entries.indexOf(StaticQuality.of(staticQuality)), it) { i ->
                     staticQuality = entries[i].key; commit()
                 }
             }
             item {
                 val entries = StaticFormat.entries
-                ChoiceRow("Default format", null, entries.map { e -> e.label }, entries.indexOf(StaticFormat.of(staticFormat)), it) { i ->
+                ChoiceRow("Default format", entries.map { e -> e.label }, entries.indexOf(StaticFormat.of(staticFormat)), it) { i ->
                     staticFormat = entries[i].key; commit()
                 }
             }
@@ -664,12 +642,12 @@ class SettingsActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun Header(text: String, bottom: Int = 8) {
+    private fun Header(text: String) {
         Text(
             text,
             style = MaterialTheme.typography.titleSmallEmphasized.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.01.em),
             color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(start = 6.dp, top = 14.dp, end = 6.dp, bottom = bottom.dp),
+            modifier = Modifier.padding(start = 6.dp, top = 14.dp, end = 6.dp, bottom = 8.dp),
         )
     }
 
@@ -688,25 +666,24 @@ class SettingsActivity : ComponentActivity() {
 
     @Composable
     private fun SwitchRow(
-        title: String, checked: Boolean, shapes: ListItemShapes, subtitle: AnnotatedString? = null, enabled: Boolean = true,
-        colors: ListItemColors = rowColors,
-        padding: PaddingValues = PaddingValues(start = 20.dp, top = if (subtitle == null) 16.dp else 14.dp, end = 16.dp, bottom = if (subtitle == null) 16.dp else 14.dp),
+        title: String,
+        checked: Boolean,
+        shapes: ListItemShapes,
+        subtitle: AnnotatedString,
         onChange: (Boolean) -> Unit,
     ) {
         SegmentedListItem(
             checked = checked,
             onCheckedChange = onChange,
             shapes = shapes,
-            enabled = enabled,
-            colors = colors,
-            contentPadding = padding,
+            colors = rowColors,
+            contentPadding = PaddingValues(start = 20.dp, top = 14.dp, end = 16.dp, bottom = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
-            supportingContent = subtitle?.let { { Text(it, style = subtitleStyle, color = MaterialTheme.colorScheme.onSurfaceVariant) } },
+            supportingContent = { Text(subtitle, style = subtitleStyle, color = MaterialTheme.colorScheme.onSurfaceVariant) },
             trailingContent = {
                 Switch(
                     checked = checked,
                     onCheckedChange = null,
-                    enabled = enabled,
                     thumbContent = if (checked) {
                         { Icon(painterResource(R.drawable.ic_check), contentDescription = null, modifier = Modifier.size(SwitchDefaults.IconSize)) }
                     } else null,
@@ -754,7 +731,7 @@ class SettingsActivity : ComponentActivity() {
                         BasicTextField(
                             value = draft,
                             onValueChange = { raw ->
-                                val filtered = raw.replace(Regex("[/\\\\:*?\"<>|\\n\\r\\t\\u0000]"), "")
+                                val filtered = AppPrefs.stripInvalidFileChars(raw)
                                 draft = filtered
                                 if (filtered.isNotBlank()) {
                                     onChange(AppPrefs.sanitizeCoverName(filtered))
@@ -769,8 +746,10 @@ class SettingsActivity : ComponentActivity() {
                                 .fillMaxWidth()
                                 .focusRequester(focusRequester)
                                 .onFocusChanged { fs ->
+                                    // Also called when the field first shows, without focus: nothing to save then
+                                    val left = focused && !fs.isFocused
                                     focused = fs.isFocused
-                                    if (!fs.isFocused) {
+                                    if (left) {
                                         val clean = AppPrefs.sanitizeCoverName(draft)
                                         draft = clean
                                         onChange(clean)
@@ -785,7 +764,7 @@ class SettingsActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun ChoiceRow(title: String, subtitle: String?, options: List<String>, selected: Int, shapes: ListItemShapes, onPick: (Int) -> Unit) {
+    private fun ChoiceRow(title: String, options: List<String>, selected: Int, shapes: ListItemShapes, onPick: (Int) -> Unit) {
         var open by remember { mutableStateOf(false) }
         val safeSelected = selected.coerceIn(0, (options.size - 1).coerceAtLeast(0))
         SegmentedListItem(
@@ -794,7 +773,6 @@ class SettingsActivity : ComponentActivity() {
             colors = rowColors,
             contentPadding = PaddingValues(start = 20.dp, top = 14.dp, end = 16.dp, bottom = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
-            supportingContent = subtitle?.let { { Text(it, style = subtitleStyle, color = MaterialTheme.colorScheme.onSurfaceVariant) } },
             trailingContent = {
                 Box {
                     FilledTonalButton(
@@ -930,7 +908,7 @@ class SettingsActivity : ComponentActivity() {
 
     @Composable
     private fun AboutCard() {
-        val version = remember { appVersionName() }
+        val version = BuildConfig.VERSION_NAME
         Card(
             shape = RoundedCornerShape(24.dp),
             colors = CardDefaults.cardColors(containerColor = LocalAppSurfaces.current.card),

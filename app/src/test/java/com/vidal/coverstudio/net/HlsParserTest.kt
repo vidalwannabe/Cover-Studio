@@ -112,4 +112,18 @@ class HlsParserTest {
         assertEquals("https://cdn.example.com/hls/init.mp4", segs.initUrl)
         assertEquals(listOf("https://cdn.example.com/hls/seg1.m4s", "https://cdn.example.com/hls/seg2.m4s"), segs.segmentUrls)
     }
+
+    @Test
+    fun switchingAspectKeepsTheNearestSizeAndTheCodec() {
+        fun v(h: Int, w: Int, codecs: String) = AnimatedVariant(width = w, height = h, bitrate = 1, codecs = codecs, streamUrl = "https://x/$h-$codecs")
+        val tall = listOf(v(2732, 2048, "hvc1"), v(1440, 1080, "avc1"), v(1440, 1080, "hvc1"), v(648, 486, "avc1"))
+        assertEquals("1440x1080 HEVC", AnimatedQualityPref.pickLike(tall, v(1080, 1080, "hvc1"))?.dropdownLabel)
+        assertEquals("1440x1080 H.264", AnimatedQualityPref.pickLike(tall, v(1080, 1080, "avc1"))?.dropdownLabel)
+        assertEquals("648x486 H.264", AnimatedQualityPref.pickLike(tall, v(486, 486, "hvc1"))?.dropdownLabel)
+        assertEquals(null, AnimatedQualityPref.pickLike(emptyList(), v(486, 486, "hvc1")))
+
+        val onlyTall = AnimatedArtworkResult("a", "b", null, "https://x", emptyList(), tall)
+        assertTrue(onlyTall.aspectFor(preferTall = false))
+        assertTrue(onlyTall.aspectFor(preferTall = true))
+    }
 }

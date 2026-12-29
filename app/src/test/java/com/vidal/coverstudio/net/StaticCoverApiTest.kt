@@ -17,6 +17,22 @@ class StaticCoverApiTest {
     }
 
     @Test
+    fun editionSuffixesOnlyMatchWholeWords() {
+        assertEquals("Homework", AlbumQueryUtil.cleanAlbum("Homework - EP"))
+        assertEquals("Homework", AlbumQueryUtil.cleanAlbum("Homework - Single"))
+        assertEquals("Homework", AlbumQueryUtil.cleanAlbum("Homework - Remastered 2011"))
+        assertEquals("Semi-Epic Songs", AlbumQueryUtil.cleanAlbum("Semi-Epic Songs"))
+        assertEquals("Live - Singles Collection", AlbumQueryUtil.cleanAlbum("Live - Singles Collection"))
+    }
+
+    @Test
+    fun albumsWithoutArtistStillNeedAMatchingTitle() {
+        val body = """{"results":[{"wrapperType":"collection","artistName":"Someone","collectionName":"Unrelated","artworkUrl100":"https://x/100x100bb.jpg"}]}"""
+        assertTrue(StaticCoverApi.parseItunesAll(body, "", "Living Things").isEmpty())
+        assertEquals(1, StaticCoverApi.parseItunesAll(body, "", "Unrelated").size)
+    }
+
+    @Test
     fun parsesItunesDeezerAndCoverArtArchiveResponses() {
         val itunesJson = """
             {"resultCount":1,"results":[{"wrapperType":"collection","artistName":"LINKIN PARK","collectionName":"LIVING THINGS","artworkUrl100":"https://is1-ssl.mzstatic.com/image/thumb/x/100x100bb.jpg"}]}

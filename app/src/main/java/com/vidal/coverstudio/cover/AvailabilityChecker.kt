@@ -1,6 +1,7 @@
 package com.vidal.coverstudio.cover
 
 import android.content.Context
+import android.os.SystemClock
 import com.vidal.coverstudio.model.AlbumItem
 import com.vidal.coverstudio.net.ArtworkM8tecApi
 import com.vidal.coverstudio.net.Net
@@ -36,8 +37,6 @@ data class CheckState(
 object AvailabilityChecker {
     /** Shown before any album has been checked: in Settings and on the first-run home screen. */
     const val INTRO = "Checks which of your albums have animated artwork available for download and marks them with 'Animation available' for easy batch download."
-    /** Deep search switch: Settings > Downloads and the first-run check card on the home screen. */
-    const val DEEP_SEARCH_SUBTITLE = "Tries up to 5 fallback searches per album. A little slower, but has no flaws."
     /** Set once the user starts or dismisses the check card from the home screen or runs a check. */
     const val PREF_INTRO_DONE = AppPrefs.ANIM_INTRO_DONE
 
@@ -67,19 +66,14 @@ object AvailabilityChecker {
         val targets: List<AlbumItem>
         val flag = AtomicBoolean(false)
         val wasFirstCheck: Boolean
-        // Read once: changing Deep search during a run applies to the next run
-        val deep = AppPrefs.animDeepSearch(app.getSharedPreferences(AppPrefs.PREFS_NAME, Context.MODE_PRIVATE))
         synchronized(CoverDownloadManager.startLock) {
             if (_state.value.running || CoverDownloadManager.isBusy()) return StartResult.Busy
             targets = uncheckedOf(albums)
             if (targets.isEmpty()) return StartResult.NothingToCheck
-            wasFirstCheck = !app.getSharedPreferences(AppPrefs.PREFS_NAME, Context.MODE_PRIVATE)
-                .getBoolean(PREF_INTRO_DONE, false)
+            val prefs = AppPrefs.of(app)
+            wasFirstCheck = !prefs.getBoolean(PREF_INTRO_DONE, false)
             // Any started check ends the home screen's intro card, also one started from Settings
-            if (wasFirstCheck) {
-                app.getSharedPreferences(AppPrefs.PREFS_NAME, Context.MODE_PRIVATE)
-                    .edit().putBoolean(PREF_INTRO_DONE, true).apply()
-            }
+            if (wasFirstCheck) prefs.edit().putBoolean(PREF_INTRO_DONE, true).apply()
             stopFlag = flag
             val prevId = _state.value.finishedId
             _state.value = CheckState(
@@ -106,7 +100,7 @@ object AvailabilityChecker {
                     CoverDownloadService.update(app)
                     AnimatedAvailability.setChecking(album.key, true)
                     val result = runCatching {
-                        ArtworkM8tecApi.checkAvailability(album.artistName, album.albumName, pace, deep) { flag.get() }
+                        ArtworkM8tecApi.checkAvailability(album.artistName, album.albumName, pace) { flag.get() }
                     }.getOrDefault(ArtworkM8tecApi.Availability.FAILED)
                     AnimatedAvailability.setChecking(album.key, false)
                     if (flag.get()) break
@@ -143,10 +137,6 @@ object AvailabilityChecker {
                 }
             } finally {
                 AnimatedAvailability.flush()
-                app.getSharedPreferences(AppPrefs.PREFS_NAME, Context.MODE_PRIVATE)
-                    .edit()
-                    .putBoolean(PREF_INTRO_DONE, true)
-                    .apply()
                 val summary = buildString {
                     append(
                         when {
@@ -194,9 +184,9 @@ object AvailabilityChecker {
     }
 
     private fun sleepUnlessStopped(ms: Long, flag: AtomicBoolean) {
-        val until = System.currentTimeMillis() + ms
+        val until = SystemClock.elapsedRealtime() + ms
         while (!flag.get()) {
-            val left = until - System.currentTimeMillis()
+            val left = until - SystemClock.elapsedRealtime()
             if (left <= 0) return
             Thread.sleep(minOf(left, 200L))
         }

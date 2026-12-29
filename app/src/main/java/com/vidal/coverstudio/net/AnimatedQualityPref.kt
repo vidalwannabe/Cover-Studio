@@ -1,5 +1,6 @@
 package com.vidal.coverstudio.net
 
+import kotlin.math.abs
 /** One resolution Apple lists for animated artwork, height first like the album card labels. */
 data class AnimatedSize(val height: Int, val width: Int)
 
@@ -68,10 +69,14 @@ enum class AnimatedQualityPref(
             return if (preferHigher) above ?: below else below ?: above
         }
 
-        /** Among variants of [height], prefers H.264 (`avc1`), which plays on more devices. */
-        fun pickAtHeight(variants: List<AnimatedVariant>, height: Int): AnimatedVariant? {
+        /**
+         * The variant of [variants] closest in height to [prev], for when the user switches aspect:
+         * in the same codec when that size has it, otherwise H.264, which plays on more devices.
+         */
+        fun pickLike(variants: List<AnimatedVariant>, prev: AnimatedVariant): AnimatedVariant? {
+            val height = variants.minByOrNull { abs(it.height - prev.height) }?.height ?: return null
             val same = variants.filter { it.height == height }
-            return same.firstOrNull { it.isAvc } ?: same.firstOrNull()
+            return same.firstOrNull { it.codecLabel == prev.codecLabel } ?: same.firstOrNull { it.isAvc } ?: same.first()
         }
     }
 }

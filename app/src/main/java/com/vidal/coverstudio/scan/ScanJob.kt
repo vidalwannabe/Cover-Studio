@@ -53,11 +53,11 @@ object ScanJob {
             return
         }
         val app = ctx.applicationContext
-        val folders = MusicFolder.load(app.getSharedPreferences(AppPrefs.PREFS_NAME, Context.MODE_PRIVATE))
+        val folders = MusicFolder.load(AppPrefs.of(app))
         if (!MediaPermissions.hasAudio(app)) {
             synchronized(tracks) { tracks.clear() }
             folderCounts.clear()
-            val empty = ScannerResult(emptyList(), emptyMap(), emptyList())
+            val empty = ScannerResult(emptyList(), emptyMap())
             _state.value = ScanState(
                 running = false,
                 found = -1,
@@ -85,7 +85,7 @@ object ScanJob {
                 }
             } catch (e: Throwable) {
                 CrashLog.note(app, e)
-                ScannerResult(emptyList(), emptyMap(), listOf("MediaStore scan failed"))
+                ScannerResult(emptyList(), emptyMap(), failed = true)
             }
             main.post {
                 synchronized(tracks) {

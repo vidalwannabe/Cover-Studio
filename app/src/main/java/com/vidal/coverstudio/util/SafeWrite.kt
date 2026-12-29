@@ -4,36 +4,38 @@ import android.content.ContentResolver
 import android.net.Uri
 import android.provider.DocumentsContract
 import java.io.File
+import java.io.IOException
 import java.io.OutputStream
 
 /** Safe atomic writes inside SAF folders and app-private files. */
 object SafeWrite {
 
-    data class DocChild(val id: String, val name: String, val isDir: Boolean, val mtime: Long)
+    data class DocChild(val id: String, val name: String, val isDir: Boolean)
 
     private fun doc(tree: Uri, id: String): Uri = DocumentsContract.buildDocumentUriUsingTree(tree, id)
 
+    /**
+     * Lists an album folder. Album folders always hold at least the songs they were found by, so an
+     * empty list means the storage provider failed: when its own checks break, Android hides the
+     * folder and answers with zero rows instead of an error. Taking that as "no files" would drop
+     * the covers from the list and save new ones beside the old, so it throws like any other failure.
+     */
     fun listChildren(resolver: ContentResolver, tree: Uri, dirId: String): List<DocChild> {
         val cols = arrayOf(
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
             DocumentsContract.Document.COLUMN_DISPLAY_NAME,
             DocumentsContract.Document.COLUMN_MIME_TYPE,
-            DocumentsContract.Document.COLUMN_LAST_MODIFIED,
         )
         val cursor = resolver.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, dirId), cols, null, null, null)
-            ?: throw java.io.IOException("can't open folder")
+            ?: throw IOException("Can't open the album folder")
         val out = mutableListOf<DocChild>()
         cursor.use { c ->
             while (c.moveToNext()) {
                 val name = c.getString(1) ?: continue
-                out += DocChild(
-                    c.getString(0),
-                    name,
-                    c.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR,
-                    if (c.isNull(3)) 0L else c.getLong(3),
-                )
+                out += DocChild(c.getString(0), name, c.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR)
             }
         }
+        if (out.isEmpty()) throw IOException("Android couldn't read the album folder. Try again, or restart the phone.")
         return out
     }
 
@@ -52,7 +54,7 @@ object SafeWrite {
     }
 
     private fun children(resolver: ContentResolver, tree: Uri, dirId: String): Map<String, String> =
-        runCatching { listChildren(resolver, tree, dirId).associate { it.name to it.id } }.getOrDefault(emptyMap())
+        listChildren(resolver, tree, dirId).associate { it.name to it.id }
 
     private fun sizeOf(resolver: ContentResolver, uri: Uri): Long = resolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_SIZE), null, null, null)?.use {
         if (it.moveToFirst()) it.getLong(0) else -1
@@ -89,7 +91,7 @@ object SafeWrite {
         val part = DocumentsContract.createDocument(resolver, dir, "application/octet-stream", "$name.part")
             ?: error("could not create $name.part")
         try {
-            val out = resolver.openOutputStream(part, "wt") ?: throw java.io.IOException("could not open output stream for $name.part")
+            val out = resolver.openOutputStream(part, "wt") ?: throw IOException("could not open output stream for $name.part")
             out.use { writer(it) }
             val size = sizeOf(resolver, part)
             if (size <= 0L) error("$name.part is empty")

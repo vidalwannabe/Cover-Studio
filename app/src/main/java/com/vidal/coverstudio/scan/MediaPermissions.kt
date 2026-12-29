@@ -17,18 +17,13 @@ object MediaPermissions {
             arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
         }
 
-    fun hasAudio(ctx: Context): Boolean {
-        val p = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO else Manifest.permission.READ_EXTERNAL_STORAGE
-        return ctx.checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
-    }
+    fun hasAudio(ctx: Context): Boolean = granted(ctx, Manifest.permission.READ_MEDIA_AUDIO)
+    fun hasImages(ctx: Context): Boolean = granted(ctx, Manifest.permission.READ_MEDIA_IMAGES)
+    fun hasVideo(ctx: Context): Boolean = granted(ctx, Manifest.permission.READ_MEDIA_VIDEO)
 
-    fun hasImages(ctx: Context): Boolean {
-        val p = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES else Manifest.permission.READ_EXTERNAL_STORAGE
-        return ctx.checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
-    }
-
-    fun hasVideo(ctx: Context): Boolean {
-        val p = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_VIDEO else Manifest.permission.READ_EXTERNAL_STORAGE
+    /** Before Android 13 one storage permission covers all three media types. */
+    private fun granted(ctx: Context, mediaPermission: String): Boolean {
+        val p = if (Build.VERSION.SDK_INT >= 33) mediaPermission else Manifest.permission.READ_EXTERNAL_STORAGE
         return ctx.checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
     }
 }
