@@ -52,7 +52,6 @@ import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.SelectableDropdownMenuItem
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -85,8 +84,10 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
 import com.vidal.coverstudio.R
 import com.vidal.coverstudio.model.Filter
@@ -137,7 +138,7 @@ internal fun PinnedLibraryHeader(
     onMeasuredHeight: (Int) -> Unit,
     modifier: Modifier = Modifier,
     /** How far the list has scrolled from its top, in px; drives the header's collapse. */
-    scrollPx: () -> Int = { 0 },
+    scrollPx: () -> Int,
 ) {
     val colors = MaterialTheme.colorScheme
     val surfaces = LocalAppSurfaces.current
@@ -293,33 +294,35 @@ internal fun PinnedLibraryHeader(
             Modifier.align(Alignment.TopEnd).padding(top = MENU_BUTTON_TOP, end = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(BUTTON_GAP),
         ) {
-        HeaderDownloadButton(
-            running = downloadsRunning,
-            progress = downloadsProgress,
-            onClick = onOpenDownloads,
-        )
-        HeaderMenuButton(
-            hasFolders = hasFolders,
-            scanning = scanning,
-            spinDegrees = { spinAngle.value },
-            sort = sort,
-            ascending = ascending,
-            byTags = byTags,
-            onPickSort = onPickSort,
-            onRescan = {
-                view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                if (!scanning) {
-                    scope.launch { spinAngle.animateTo(spinAngle.value + 360f, motion.defaultSpatialSpec()) }
-                    onRescan()
-                }
-            },
-            onOpenSettings = onOpenSettings,
-        )
+            HeaderDownloadButton(
+                running = downloadsRunning,
+                progress = downloadsProgress,
+                onClick = onOpenDownloads,
+            )
+            HeaderMenuButton(
+                hasFolders = hasFolders,
+                scanning = scanning,
+                spinDegrees = { spinAngle.value },
+                sort = sort,
+                ascending = ascending,
+                byTags = byTags,
+                onPickSort = onPickSort,
+                onRescan = {
+                    view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                    if (!scanning) {
+                        scope.launch { spinAngle.animateTo(spinAngle.value + 360f, motion.defaultSpatialSpec()) }
+                        onRescan()
+                    }
+                },
+                onOpenSettings = onOpenSettings,
+            )
         }
     }
 }
 
 private val MENU_BUTTON_SIZE = 48.dp
+/** Download button inside its progress ring: the ring's wave dips to about 22 dp from the center. */
+private val RINGED_BUTTON_SIZE = 40.dp
 private val BUTTON_GAP = 8.dp
 private val BUTTONS_WIDTH = MENU_BUTTON_SIZE * 2 + BUTTON_GAP
 private val MENU_BUTTON_TOP = 12.dp
@@ -327,7 +330,7 @@ private val SEARCH_TOP_GAP = 8.dp
 
 /**
  * Round download button of the header: opens the Downloads screen. While the queue runs, its
- * icon blinks and a wavy ring around it shows the queue's progress.
+ * icon blinks and it shrinks to fit inside a wavy ring that shows the queue's progress.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -338,20 +341,14 @@ private fun HeaderDownloadButton(
 ) {
     val colors = MaterialTheme.colorScheme
     val view = LocalView.current
-    val blink = rememberInfiniteTransition(label = "download blink")
-    val blinkAlpha by blink.animateFloat(
-        initialValue = 1f,
-        targetValue = 0.35f,
-        animationSpec = infiniteRepeatable(tween(650), RepeatMode.Reverse),
-        label = "download blink alpha",
-    )
-    val ringAlpha by animateFloatAsState(if (running) 1f else 0f, tween(200), label = "download ring")
-    val pct = progress()?.let { "${(it * 100f).roundToInt()}%" }
+    // Drives the ring's fade and the button's size together, so they never overlap at full opacity
+    val ringT by animateFloatAsState(if (running) 1f else 0f, tween(200), label = "download ring")
+    val p = progress()
+    val pct = p?.let { "${(it * 100f).roundToInt()}%" }
     val desc = if (running) "Downloads, ${pct ?: "starting"}" else "Downloads"
     Box(Modifier.size(MENU_BUTTON_SIZE), contentAlignment = Alignment.Center) {
-        if (running || ringAlpha > 0f) {
-            val ringModifier = Modifier.requiredSize(MENU_BUTTON_SIZE + 10.dp).graphicsLayer { alpha = ringAlpha }
-            val p = progress()
+        if (running || ringT > 0f) {
+            val ringModifier = Modifier.requiredSize(MENU_BUTTON_SIZE + 10.dp).graphicsLayer { alpha = ringT }
             if (p == null) {
                 CircularWavyProgressIndicator(
                     color = colors.primary,
@@ -377,14 +374,26 @@ private fun HeaderDownloadButton(
             color = colors.tertiaryContainer,
             contentColor = colors.onTertiaryContainer,
             modifier = Modifier
-                .size(MENU_BUTTON_SIZE)
+                .size(lerp(MENU_BUTTON_SIZE, RINGED_BUTTON_SIZE, ringT))
                 .semantics { contentDescription = desc },
         ) {
             Box(contentAlignment = Alignment.Center) {
+                // The blink only exists while something downloads: an endless animation keeps the
+                // screen redrawing even when nobody sees it change
+                val alphaState = if (running) {
+                    rememberInfiniteTransition(label = "download blink").animateFloat(
+                        initialValue = 1f,
+                        targetValue = 0.35f,
+                        animationSpec = infiniteRepeatable(tween(650), RepeatMode.Reverse),
+                        label = "download blink alpha",
+                    )
+                } else {
+                    null
+                }
                 Icon(
                     painterResource(R.drawable.ic_download),
                     contentDescription = null,
-                    modifier = Modifier.graphicsLayer { alpha = if (running) blinkAlpha else 1f },
+                    modifier = Modifier.graphicsLayer { alpha = alphaState?.value ?: 1f },
                 )
             }
         }
@@ -457,6 +466,8 @@ private fun HeaderMenuButton(
         DropdownMenu(
             expanded = open,
             onDismissRequest = { open = false },
+            // Opens clear of the button instead of touching it
+            offset = DpOffset(0.dp, 8.dp),
             shape = RoundedCornerShape(24.dp),
             containerColor = surfaces.card,
         ) {
@@ -541,7 +552,7 @@ private fun HeaderMenuItem(
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-internal fun SearchBarField(
+private fun SearchBarField(
     query: () -> String,
     onQueryChange: (String) -> Unit,
     onSearchBoundsChanged: (Rect) -> Unit,
@@ -618,8 +629,6 @@ private fun SortMenuPage(
     onToggleDir: (Boolean) -> Unit,
     onSelectSort: (Sort) -> Unit,
 ) {
-    val colors = MaterialTheme.colorScheme
-    val surfaces = LocalAppSurfaces.current
     val visibleSorts = remember(byTags) { Sort.entries.filter { !(it == Sort.ARTIST && byTags) } }
 
     HeaderMenuItem("Sort by", R.drawable.ic_back, fontWeight = FontWeight.SemiBold, onClick = onBack)
@@ -631,13 +640,7 @@ private fun SortMenuPage(
         secondLabel = "Descending",
         firstIconRes = R.drawable.ic_arrow_up,
         secondIconRes = R.drawable.ic_arrow_down,
-        pillColor = surfaces.inset,
-        toggleColors = ToggleButtonDefaults.colors(
-            containerColor = Color.Transparent,
-            contentColor = colors.onSurfaceVariant,
-            checkedContainerColor = surfaces.selection,
-            checkedContentColor = surfaces.onSelection,
-        ),
+        pillColor = LocalAppSurfaces.current.inset,
         buttonHeight = 36.dp,
         iconSize = 18.dp,
         horizontalPadding = 8.dp,
